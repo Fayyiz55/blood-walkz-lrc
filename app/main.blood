@@ -1,0 +1,11 @@
+namespace stt2lrc
+
+/// Front door for `stt2lrc`. Wave 0 skeleton: the CLI and the HTTP server are
+/// added as the pipeline packages land.
+pub fn main() -> u8 {
+    0u8
+}
+
+test "the script package is reachable from the app" {
+    assert script.fold("「nante」") == "nante"
+}

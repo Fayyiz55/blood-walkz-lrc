@@ -1,0 +1,80 @@
+namespace script
+
+// `script`: the comparison normalisation shared by the matcher and the romaji
+// writer. Port of `reference/python/src/stt2lrc/script.py`.
+
+/// Kana: hiragana, katakana and the half-width block.
+priv const KANA: [(u32, u32); 3] = [(12353, 12447), (12449, 12543), (65382, 65439)]
+
+/// Kanji, including compatibility ideographs.
+priv const KANJI: [(u32, u32); 3] = [(13312, 19903), (19968, 40959), (63744, 64255)]
+
+/// The katakana that fold to hiragana: U+30A1..U+30F6.
+priv const KATAKANA_END: u32 = 12535u32
+
+/// The distance from katakana to its hiragana twin: ア (0x30A1) - あ (0x3041).
+priv const KATAKANA_TO_HIRAGANA: u32 = 96u32
+
+/// Kana, including the half-width block.
+pub fn has_kana(text: str) -> bool {
+    for c: u32 in text.chars() {
+        if range_has(KANA, c) {
+            return true
+        }
+    }
+    false
+}
+
+/// Kanji, including the compatibility ideographs and iteration marks.
+pub fn has_kanji(text: str) -> bool {
+    for c: u32 in text.chars() {
+        if range_has(KANJI, c) || c == 12293u32 || c == 12294u32 || c == 12534u32 {
+            return true
+        }
+    }
+    false
+}
+
+/// True when the line must get a romaji twin.
+pub fn has_japanese(text: str) -> bool {
+    has_kana(text) || has_kanji(text)
+}
+
+/// Letters but no Japanese: an English line, emitted once and left alone.
+pub fn is_latin_only(text: str) -> bool {
+    if has_japanese(text) {
+        return false
+    }
+    for c: u32 in text.chars() {
+        if py_isalpha(c) {
+            return true
+        }
+    }
+    false
+}
+
+/// Katakana folded to hiragana; everything else untouched.
+pub fn to_hiragana(text: str) -> str {
+    let b: std.text.Builder = std.text.Builder.with_capacity(text.len())
+    for c: u32 in text.chars() {
+        if c >= 12449u32 && c < KATAKANA_END {
+            b.push_char(std.text.Char(c - KATAKANA_TO_HIRAGANA))
+        } else {
+            b.push_char(std.text.Char(c))
+        }
+    }
+    b.finish()
+}
+
+/// The comparison stream: NFKC, hiragana, Python's `str.lower()`, alphanumeric only.
+pub fn fold(text: str) -> str {
+    let normalised: str = to_hiragana(nfkc(text))
+    let lowered: str = py_lower(normalised)
+    let b: std.text.Builder = std.text.Builder.with_capacity(lowered.len())
+    for c: u32 in lowered.chars() {
+        if py_isalnum(c) {
+            b.push_char(std.text.Char(c))
+        }
+    }
+    b.finish()
+}

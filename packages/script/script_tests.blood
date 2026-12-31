@@ -1,0 +1,50 @@
+namespace script
+
+// Hand-written tests carried over from the Rust port and the Python original.
+// The recorded 1,009 cases live in `cases_tests.blood`.
+
+test "katakana folds to hiragana" {
+    assert to_hiragana("カタカナ") == "かたかな"
+    // The long-vowel mark is outside the fold range and stays.
+    assert to_hiragana("ソーラ") == "そーら"
+}
+
+test "fold drops punctuation and case" {
+    assert fold("「nante」") == "nante"
+    assert fold("ＮＡＮＴＥ") == "nante"
+}
+
+test "fold collapses half-width katakana through nfkc" {
+    // Half-width ｶﾀｶﾅ is NFKC-composed to カタカナ, then folded.
+    assert fold("ｶﾀｶﾅ") == "かたかな"
+}
+
+test "fold keeps digits and rejects symbols" {
+    assert fold("a 1 - 2!") == "a12"
+    // NFKC decomposes compatibility forms first: ² becomes 2, Ⅻ becomes XII.
+    assert fold("x²+1") == "x21"
+    assert fold("Ⅻ+1") == "xii1"
+}
+
+test "fold rejects combining marks where alphabetic would keep them" {
+    // The recorded divergence: ि (Mc) is Alphabetic but not isalpha/isalnum in Python.
+    assert fold("कि ٣٤") == "क٣٤"
+}
+
+test "fold applies python final sigma and dotted capital i" {
+    assert fold("ΣΊΣΥΦΟΣ") == "σίσυφος"
+    assert fold("ΣΊΣΥΦΟΣab") == "σίσυφοσab"
+    assert fold("İstanbul") == "istanbul"
+}
+
+test "kanji includes the iteration marks" {
+    assert has_kanji("時々")
+    assert has_kanji("〆")
+    assert !has_kanji("かたかな")
+}
+
+test "latin only ignores punctuation-only lines" {
+    assert is_latin_only("hello")
+    assert !is_latin_only("123")
+    assert !is_latin_only("hello 日")
+}

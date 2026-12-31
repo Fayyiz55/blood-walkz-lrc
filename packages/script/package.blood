@@ -1,0 +1,12 @@
+/// `script`: the comparison normalisation shared by alignment and romaji.
+///
+/// One normalisation has to be identical on both sides of an alignment or the match
+/// silently degrades: NFKC (half-width katakana and full-width Latin collapse),
+/// katakana folded to hiragana, lowercased the way Python's `str.lower()` does, and
+/// stripped to letters and digits (Python's `str.isalnum()`).
+Package {
+    name: "script"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

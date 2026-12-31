@@ -1,0 +1,8 @@
+Package {
+    name: "stt2lrc"
+    version: "0.1.0"
+    entry: "stt2lrc.main"
+    deps: [
+        Dep { name: "script" }
+    ]
+}
