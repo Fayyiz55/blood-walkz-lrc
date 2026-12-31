@@ -35,10 +35,13 @@ State: `open` | `in progress` | `done` (gate passes on Windows and WSL).
 | `sidecar-client` | — | sidecar pytest | — | open |
 | `jobs` (model: modes, stages, wire helpers, clean_rows, digest) | `packages/jobs/job.blood` | unit tests | 7 tests | done (model only; Engine open) |
 | `jobs` Engine | — | app-cases 537 | — | open |
-| `app` (CLI/HTTP) | — | 253 CLI + 295 HTTP | — | open |
+| `app` CLI surface | `app/main.blood` | `tools/cli_replay.py` | 107/253 so far (all pre-engine arg/probe cases) | in progress |
+| `app` HTTP | — | 295 HTTP | — | open |
 | deploy/CI | — | Containerfile/CI | — | open |
 
 `blood test` at the repo root: 130 tests, 0 failed (Windows; WSL same suite).
+`python tools/cli_replay.py build/stt2lrc.exe` replays the 253 CLI recordings; the
+remaining 146 need the job engine and the Python sidecar (romaji).
 
 ## Decisions (Blood ADRs)
 
@@ -66,6 +69,13 @@ State: `open` | `in progress` | `done` (gate passes on Windows and WSL).
   30 Japanese strings in the recorded align cases have their readings in
   `tools/align_romaji.json`, recorded from the Python original with
   `tools/record_align_romaji.py` (needs fugashi + unidic-lite).
+- **B-007 CLI replay harness**: `tools/cli_replay.py` is a cross-platform
+  replacement for `rust-anything app replay` on the CLI half (`toml` args/exit
+  code/`fs.base` sandbox, `.stdout`/`.stderr` with `[..]` wildcard, `.out/` files).
+  Recorded streams mix LF and CRLF, so CRLF is normalised in both sides before
+  comparison (lone `\r` progress characters stay significant). `std.os.args()`
+  excludes the program name (starts at the first user argument, index 0), and an
+  empty path argument displays as `.` the way `pathlib.Path("")` does.
 - **B-006 ffmpeg-dependent bytes are semantic in the audio gate**: the recorded
   `decode`/`preview` sha256 digests were produced by the recording machine's
   ffmpeg (WAV `LIST INFO ISFT` carries `Lavf<version>`, AAC priming differs,

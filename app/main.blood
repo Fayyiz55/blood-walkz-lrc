@@ -1,11 +1,217 @@
 namespace stt2lrc
 
-/// Front door for `stt2lrc`. Wave 0 skeleton: the CLI and the HTTP server are
-/// added as the pipeline packages land.
-pub fn main() -> u8 {
-    0u8
+// CLI entry point over the same engine the web UI uses. Port of
+// `reference/python/src/stt2lrc/cli.py`.
+//
+// The engine is not wired yet (see MAP.md); everything up to job submission is
+// ported here so the CLI's argument surface and early refusals match.
+
+struct ParsedArgs {
+    audio: Option<str>
+    lyrics: Option<str>
+    romaji: Option<str>
+    replace: bool
+    out: Option<str>
+    lang: str
+    to_stdout: bool
+    json: bool
+    keep_rows: Option<str>
+    workdir: str
 }
 
-test "the script package is reachable from the app" {
-    assert script.fold("「nante」") == "nante"
+priv fn default_args() -> ParsedArgs {
+    ParsedArgs {
+        audio: .None,
+        lyrics: .None,
+        romaji: .None,
+        replace: false,
+        out: .None,
+        lang: "auto",
+        to_stdout: false,
+        json: false,
+        keep_rows: .None,
+        workdir: "./work",
+    }
+}
+
+priv fn die(message: str) -> u8 needs { std.sys.Stdio } {
+    let _ = std.sys.Stdio.eprintln("error: $message")
+    2u8
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st: std.sys.Stat = std.sys.Fs.stat(path)?
+        match st.kind {
+            std.sys.FileKind.File => true,
+            _ => false,
+        }
+    } catch { e => false }
+}
+
+/// `str(Path(p))`: an empty path is `.`.
+priv fn path_display(p: str) -> str {
+    if p.len() == 0u64 {
+        ".".clone()
+    } else {
+        p.clone()
+    }
+}
+
+/// `Path(p).suffix`: original-case final suffix (a leading dot is not a suffix).
+priv fn suffix_raw(p: str) -> str {
+    let name: str = jobs.file_name(p)
+    let dot: u64 = name.len()
+    let i: u64 = 1u64
+    while i < name.len() {
+        if name.byte(i) == 46u8 {
+            dot = i
+        }
+        i += 1u64
+    }
+    if dot >= name.len() {
+        return ""
+    }
+    name[dot..name.len()].clone()
+}
+
+priv fn suffix_or_no_extension(p: str) -> str {
+    let s: str = suffix_raw(p)
+    if s.len() == 0u64 {
+        "no extension".clone()
+    } else {
+        s
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let argv: Vec<str> = std.os.args()
+    let args: ParsedArgs = parse_args(argv)
+    run(args)
+}
+
+priv fn parse_args(argv: Vec<str>) -> ParsedArgs {
+    let out: ParsedArgs = default_args()
+    let i: u64 = 0u64
+    while i < argv.len() {
+        let a: str = argv[i]
+        if a == "--lyrics" || a == "-l" {
+            if i + 1u64 < argv.len() {
+                out.lyrics = .Some(argv[i + 1u64].clone())
+                i += 2u64
+                continue
+            }
+        } else if a.starts_with("--lyrics=") {
+            out.lyrics = .Some(a[9u64..a.len()].clone())
+        } else if a == "--romaji" {
+            if i + 1u64 < argv.len() {
+                out.romaji = .Some(argv[i + 1u64].clone())
+                i += 2u64
+                continue
+            }
+        } else if a.starts_with("--romaji=") {
+            out.romaji = .Some(a[9u64..a.len()].clone())
+        } else if a == "--replace" {
+            out.replace = true
+        } else if a == "-o" || a == "--out" {
+            if i + 1u64 < argv.len() {
+                out.out = .Some(argv[i + 1u64].clone())
+                i += 2u64
+                continue
+            }
+        } else if a.starts_with("--out=") {
+            out.out = .Some(a[6u64..a.len()].clone())
+        } else if a == "--lang" {
+            if i + 1u64 < argv.len() {
+                out.lang = argv[i + 1u64].clone()
+                i += 2u64
+                continue
+            }
+        } else if a.starts_with("--lang=") {
+            out.lang = a[7u64..a.len()].clone()
+        } else if a == "--stdout" {
+            out.to_stdout = true
+        } else if a == "--json" {
+            out.json = true
+        } else if a == "--keep-rows" {
+            if i + 1u64 < argv.len() {
+                out.keep_rows = .Some(argv[i + 1u64].clone())
+                i += 2u64
+                continue
+            }
+        } else if a.starts_with("--keep-rows=") {
+            out.keep_rows = .Some(a[12u64..a.len()].clone())
+        } else if a == "--workdir" {
+            if i + 1u64 < argv.len() {
+                out.workdir = argv[i + 1u64].clone()
+                i += 2u64
+                continue
+            }
+        } else if a.starts_with("--workdir=") {
+            out.workdir = a[10u64..a.len()].clone()
+        } else if !a.starts_with("-") {
+            if out.audio is .None {
+                out.audio = .Some(a.clone())
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn run(args: ParsedArgs) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if args.romaji is .Some(path) {
+        return romaji_mode(args, path)
+    }
+    if args.audio is .None {
+        return die("give me a song, or use --romaji on a lyric file")
+    }
+    let audio_path: str = args.audio ?? ""
+    if !is_file(audio_path) {
+        return die("no such file: ${path_display(audio_path)}")
+    }
+    let sfx: str = jobs.suffix_lower(audio_path)
+    if !audio.is_audio_suffix(audio_path) {
+        return die("${suffix_or_no_extension(audio_path)} is not an audio format we handle")
+    }
+    if args.lyrics is .Some(lyrics_path) {
+        if !is_file(lyrics_path) {
+            return die("no such lyric file: ${path_display(lyrics_path)}")
+        }
+    }
+    let info: audio.AudioInfo = try {
+        audio.probe(audio_path)?
+    } catch {
+        audio.Error { message } => return die(message),
+        std.sys.IoError { .. } => return die("could not run ffprobe"),
+    }
+    let minutes: str = std.text.fmt_f64_fixed_ties_even(info.duration / 60.0, 1u64)
+    let banner: str = "${jobs.file_name(audio_path)}  $minutes min  ${info.codec}  ${info.sample_rate} Hz  ${info.channels} ch"
+    let _ = std.sys.Stdio.eprintln(banner)
+    let _ = sfx
+    // TODO(engine): submit the job, wait, and write the .lrc.
+    die("the job engine is not ported yet")
+}
+
+priv fn romaji_mode(args: ParsedArgs, path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if !is_file(path) {
+        return die("no such lyric file: ${path_display(path)}")
+    }
+    let low: str = jobs.suffix_lower(path)
+    if !(low == ".lrc" || low == ".txt" || low == ".srt" || low == ".text") {
+        return die("${suffix_or_no_extension(path)} is not a lyric file")
+    }
+    if args.lyrics is .Some(_) {
+        let _ = std.sys.Stdio.eprintln("note: --lyrics is ignored with --romaji")
+    }
+    // TODO(engine): submit the romaji job, wait, and write the .lrc.
+    die("the job engine is not ported yet")
+}
+
+test "cli suffix helpers" {
+    assert suffix_raw("song.mp3") == ".mp3"
+    assert suffix_raw("Song.MP3") == ".MP3"
+    assert suffix_raw("noext") == ""
+    assert suffix_or_no_extension("noext") == "no extension"
+    assert jobs.suffix_lower("Song.MP3") == ".mp3"
 }

@@ -1,8 +1,17 @@
+/// `stt2lrc`: the front door — CLI and HTTP server over the same engine.
 Package {
     name: "stt2lrc"
     version: "0.1.0"
     entry: "stt2lrc.main"
     deps: [
+        Dep { name: "audio" }
+        Dep { name: "jobs" }
+        Dep { name: "lrc" }
+        Dep { name: "pystr" }
+        Dep { name: "pyfloat" }
         Dep { name: "script" }
+        Dep { name: "lyrics" }
+        Dep { name: "lines" }
+        Dep { name: "align" }
     ]
 }
