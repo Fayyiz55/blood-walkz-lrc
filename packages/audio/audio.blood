@@ -1,0 +1,368 @@
+namespace audio
+
+// Decode any input to the one format the rest of the pipeline wants. Port of
+// `reference/python/src/stt2lrc/audio.py`.
+
+pub const SAMPLE_RATE: u64 = 44100u64
+pub const MAX_SECONDS: f64 = 900.0
+pub const PREVIEW_SUFFIX: str = ".mp3"
+pub const PREVIEW_BITRATE: str = "128k"
+
+/// A failure worth showing verbatim; carries the Python-shaped message.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+/// What ffprobe reported about the audio stream.
+pub struct AudioInfo {
+    pub duration: f64
+    pub sample_rate: u64
+    pub channels: u64
+    pub codec: str
+    pub has_cover: bool
+}
+
+/// The basename of `path` (after the last `/` or `\`).
+pub fn basename(path: str) -> str {
+    let cut: u64 = 0u64
+    let found: bool = false
+    let i: u64 = 0u64
+    while i < path.len() {
+        let b: u8 = path.byte(i)
+        if b == 47u8 || b == 92u8 {
+            cut = i + 1u64
+            found = true
+        }
+        i += 1u64
+    }
+    let _ = found
+    path[cut..path.len()].clone()
+}
+
+/// First `n` scalars of `s` (Python's `s[:n]` on a str).
+pub fn first_chars(s: str, n: u64) -> str {
+    let taken: u64 = 0u64
+    let at: u64 = 0u64
+    let end: u64 = s.len()
+    while at < s.len() && taken < n {
+        let d: std.text.Decoded = std.text.decode_char(s, at)
+        at += d.len
+        taken += 1u64
+        end = at
+    }
+    s[0u64..end].clone()
+}
+
+/// Lowercase the ASCII letters of `s` (codec names are ASCII).
+pub fn ascii_lower(s: str) -> str {
+    let b: std.text.Builder = std.text.Builder.with_capacity(s.len())
+    for c: u32 in s.chars() {
+        if c >= 65u32 && c <= 90u32 {
+            b.push_char(std.text.Char(c + 32u32))
+        } else {
+            b.push_char(std.text.Char(c))
+        }
+    }
+    b.finish()
+}
+
+/// The lowercase extension of a filename, including the dot ("" when none).
+pub fn suffix_lower(name: str) -> str {
+    let dot: u64 = 0u64
+    let has: bool = false
+    let i: u64 = 0u64
+    let base_start: u64 = 0u64
+    while i < name.len() {
+        let b: u8 = name.byte(i)
+        if b == 47u8 || b == 92u8 {
+            base_start = i + 1u64
+            has = false
+        } else if b == 46u8 {
+            dot = i
+            has = true
+        }
+        i += 1u64
+    }
+    if !has || dot < base_start {
+        return ""
+    }
+    ascii_lower(name[dot..name.len()].clone())
+}
+
+/// Python's `AUDIO_SUFFIXES` membership for a filename (case-sensitive suffix).
+pub fn is_audio_suffix(name: str) -> bool {
+    let s: str = suffix_lower(name)
+    s == ".mp3" || s == ".m4a" || s == ".mp4" || s == ".aac" || s == ".flac" || s == ".wav"
+        || s == ".wv" || s == ".dsf" || s == ".dff" || s == ".ogg" || s == ".opus" || s == ".aiff"
+        || s == ".aif" || s == ".wma"
+}
+
+/// `PLAYABLE_CODECS` or the `pcm_` family: what the browser player can decode.
+pub fn is_playable_codec(codec: str) -> bool {
+    let c: str = ascii_lower(codec)
+    c == "mp3" || c == "aac" || c == "opus" || c == "vorbis" || c == "flac" || c.starts_with("pcm_")
+}
+
+priv fn exit_ok(status: std.sys.Exit) -> bool {
+    match status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        std.sys.Exit.Signal { .. } => false,
+        std.sys.Exit.Unknown => false,
+    }
+}
+
+priv fn parse_f64_opt(s: str) -> Option<f64> {
+    try {
+        let v: f64 = std.num.parse_f64(s)?
+        .Some(v)
+    } catch { e => .None }
+}
+
+priv fn parse_u64_opt(s: str) -> Option<u64> {
+    try {
+        let v: u64 = std.num.parse_u64(s)?
+        .Some(v)
+    } catch { e => .None }
+}
+
+priv fn field_f64(c: std.json.Cursor, key: str) -> Option<f64> {
+    let none_c: Option<std.json.Cursor> = .None
+    if (c.opt_field(key) ?? none_c) is .Some(fc) {
+        let k: std.json.Kind = fc.kind() ?? .Null
+        if k == .Str {
+            let s: str = fc.as_str() ?? ""
+            if s.len() > 0u64 {
+                return parse_f64_opt(s)
+            }
+            return .None
+        }
+        if k == .Number {
+            let v: f64 = fc.as_f64() ?? 0.0
+            if v != 0.0 {
+                return .Some(v)
+            }
+        }
+    }
+    .None
+}
+
+priv fn nested_f64(c: std.json.Cursor, obj: str, key: str) -> Option<f64> {
+    let none_c: Option<std.json.Cursor> = .None
+    if (c.opt_field(obj) ?? none_c) is .Some(sub) {
+        return field_f64(sub, key)
+    }
+    .None
+}
+
+priv fn field_u64(c: std.json.Cursor, key: str) -> u64 {
+    let none_c: Option<std.json.Cursor> = .None
+    if (c.opt_field(key) ?? none_c) is .Some(fc) {
+        let k: std.json.Kind = fc.kind() ?? .Null
+        if k == .Number {
+            return fc.as_u64() ?? 0u64
+        }
+        if k == .Str {
+            let s: str = fc.as_str() ?? ""
+            if s.len() == 0u64 {
+                return 0u64
+            }
+            return parse_u64_opt(s) ?? 0u64
+        }
+    }
+    0u64
+}
+
+/// Read stream facts without trusting the extension.
+pub fn probe(path: str) -> AudioInfo needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let name: str = basename(path)
+    let cmd: std.sys.Command = std.sys.command("ffprobe")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-print_format")
+    std.sys.arg(mut cmd, "json")
+    std.sys.arg(mut cmd, "-show_format")
+    std.sys.arg(mut cmd, "-show_streams")
+    std.sys.arg(mut cmd, path)
+    let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+    if !exit_ok(out.status) {
+        let detail: str = first_chars(pystr.strip(out.stderr), 300u64)
+        fail Error { message: "ffprobe could not read $name: $detail" }
+    }
+    let payload: str = if out.stdout.len() > 0u64 { out.stdout.clone() } else { "{}" }
+    let raw: Vec<u8> = std.bytes.of_str(payload)
+    let doc: std.json.Cursor = std.json.Cursor.new(raw)
+    let none_c: Option<std.json.Cursor> = .None
+    let none_s: Option<str> = .None
+    let found_audio: bool = false
+    let has_cover: bool = false
+    let raw_duration: Option<f64> = .None
+    let sample_rate: u64 = 0u64
+    let channels: u64 = 0u64
+    let codec: str = "unknown"
+    if (doc.opt_field("streams") ?? none_c) is .Some(streams) {
+        let cur: std.json.Cursor = streams
+        let more: bool = true
+        while more {
+            let next: Option<std.json.Cursor> = cur.next_elem() ?? none_c
+            if next is .Some(elem) {
+                let ct: str = (elem.opt_str("codec_type") ?? none_s) ?? ""
+                if ct == "audio" && !found_audio {
+                    found_audio = true
+                    raw_duration = field_f64(elem, "duration")
+                    sample_rate = field_u64(elem, "sample_rate")
+                    channels = field_u64(elem, "channels")
+                    if (elem.opt_str("codec_name") ?? none_s) is .Some(cname) {
+                        if cname.len() > 0u64 {
+                            codec = cname
+                        }
+                    }
+                }
+                if ct == "video" {
+                    has_cover = true
+                }
+            } else {
+                more = false
+            }
+        }
+    }
+    if !found_audio {
+        fail Error { message: "$name has no audio stream" }
+    }
+    let duration: f64 = 0.0
+    if nested_f64(doc, "format", "duration") is .Some(v) {
+        duration = v
+    } else if raw_duration is .Some(v) {
+        duration = v
+    }
+    if duration <= 0.0 {
+        fail Error { message: "$name reports no duration" }
+    }
+    if duration > MAX_SECONDS {
+        let minutes: str = std.text.fmt_f64_fixed_ties_even(duration / 60.0, 0u64)
+        fail Error { message: "$name is $minutes minutes; the limit is 15" }
+    }
+    AudioInfo {
+        duration: duration,
+        sample_rate: sample_rate,
+        channels: channels,
+        codec: codec,
+        has_cover: has_cover,
+    }
+}
+
+/// The parent directory of `target`, or "." when there is none.
+pub fn parent_dir(target: str) -> str {
+    let cut: u64 = 0u64
+    let found: bool = false
+    let i: u64 = 0u64
+    while i < target.len() {
+        let b: u8 = target.byte(i)
+        if b == 47u8 || b == 92u8 {
+            cut = i
+            found = true
+        }
+        i += 1u64
+    }
+    if !found {
+        return ".".clone()
+    }
+    if cut == 0u64 {
+        return target[0u64..1u64].clone()
+    }
+    target[0u64..cut].clone()
+}
+
+priv fn file_len(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stat: std.sys.Stat = std.sys.Fs.stat(path)?
+    stat.len
+}
+
+/// Decode to 44.1 kHz stereo 16-bit WAV, raising Error on failure.
+pub fn decode(path: str, target: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let source_name: str = basename(path)
+    let parent: str = parent_dir(target)
+    std.sys.Fs.make_dir_all(parent)?
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-nostdin")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, path)
+    // Cover art is a video stream; without this the muxer can try to carry it.
+    std.sys.arg(mut cmd, "-map")
+    std.sys.arg(mut cmd, "0:a:0")
+    std.sys.arg(mut cmd, "-vn")
+    std.sys.arg(mut cmd, "-ac")
+    std.sys.arg(mut cmd, "2")
+    std.sys.arg(mut cmd, "-ar")
+    std.sys.arg(mut cmd, "44100")
+    std.sys.arg(mut cmd, "-sample_fmt")
+    std.sys.arg(mut cmd, "s16")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "wav")
+    std.sys.arg(mut cmd, target)
+    let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+    let exists: bool = std.sys.Fs.exists(target) ?? false
+    let small: bool = if exists { (file_len(target) ?? 0u64) < 1024u64 } else { true }
+    if !exit_ok(out.status) || !exists || small {
+        if exists {
+            let _ = std.sys.Fs.remove(target) ?? ()
+        }
+        let detail: str = first_chars(pystr.strip(out.stderr), 300u64)
+        fail Error { message: "could not decode $source_name: $detail" }
+    }
+    target.clone()
+}
+
+/// Transcode for the UI player; a file whose codec a browser decodes is passed through.
+pub fn preview(path: str, target: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let exists: bool = std.sys.Fs.exists(target) ?? false
+    if exists && (file_len(target) ?? 0u64) > 1024u64 {
+        return target.clone()
+    }
+    let codec: str = try {
+        let info: AudioInfo = probe(path)?
+        ascii_lower(info.codec)
+    } catch {
+        e => "".clone()
+    }
+    if is_playable_codec(codec) {
+        return path.clone()
+    }
+    let parent: str = parent_dir(target)
+    std.sys.Fs.make_dir_all(parent)?
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-nostdin")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, path)
+    std.sys.arg(mut cmd, "-map")
+    std.sys.arg(mut cmd, "0:a:0")
+    std.sys.arg(mut cmd, "-vn")
+    std.sys.arg(mut cmd, "-ac")
+    std.sys.arg(mut cmd, "2")
+    std.sys.arg(mut cmd, "-ar")
+    std.sys.arg(mut cmd, "44100")
+    std.sys.arg(mut cmd, "-c:a")
+    std.sys.arg(mut cmd, "libmp3lame")
+    std.sys.arg(mut cmd, "-b:a")
+    std.sys.arg(mut cmd, "128k")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "mp3")
+    std.sys.arg(mut cmd, target)
+    let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+    let made: bool = std.sys.Fs.exists(target) ?? false
+    let small: bool = if made { (file_len(target) ?? 0u64) < 1024u64 } else { true }
+    if !exit_ok(out.status) || !made || small {
+        if made {
+            let _ = std.sys.Fs.remove(target) ?? ()
+        }
+        let detail: str = first_chars(pystr.strip(out.stderr), 300u64)
+        fail Error { message: "could not prepare a player stream: $detail" }
+    }
+    target.clone()
+}

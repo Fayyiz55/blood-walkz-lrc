@@ -1,0 +1,13 @@
+/// `audio`: decode any input to 44.1 kHz stereo 16-bit WAV, probe stream facts with
+/// ffprobe, and prepare the player stream. Port of
+/// `reference/python/src/stt2lrc/audio.py`.
+Package {
+    name: "audio"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    test_caps: [.Fs, .Env, .Clock, .Random, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "pystr" }
+    ]
+}

@@ -1,0 +1,20 @@
+namespace audio
+
+test "basename and suffix" {
+    assert basename("/a/b/song.m4a") == "song.m4a"
+    assert basename("song.m4a") == "song.m4a"
+    assert basename("C:\\music\\song.flac") == "song.flac"
+    assert suffix_lower("Song.MP3") == ".mp3"
+    assert suffix_lower("/a/b/song") == ""
+    assert is_audio_suffix("song.flac")
+    assert !is_audio_suffix("song.pdf")
+    assert is_playable_codec("FLAC")
+    assert is_playable_codec("pcm_s16le")
+    assert !is_playable_codec("alac")
+}
+
+test "first chars counts scalars not bytes" {
+    assert first_chars("日本語abc", 2u64) == "日本"
+    assert first_chars("abc", 10u64) == "abc"
+    assert first_chars("", 3u64) == ""
+}
