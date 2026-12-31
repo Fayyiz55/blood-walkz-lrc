@@ -1,0 +1,75 @@
+namespace lyrics
+
+// Hand-written tests carried over from the Rust port and the Python original.
+
+test "parse_text matches python" {
+    let long: str = "[aaaaaaaaaaaaaaaaaaaaaaaaa]"
+    let c1: Vec<str> = parse_text("one\n\n  two  \nthree\n")
+    assert c1.len() == 3u64 && c1[0] == "one" && c1[1] == "two" && c1[2] == "three"
+    // SRT furniture: indices and cue lines go, the text stays.
+    let c2: Vec<str> = parse_text("1\n00:00:01,000 --> 00:00:04,000\nfirst\n\n2\n00:00:05,000 --> 00:00:08,000\nsecond")
+    assert c2.len() == 2u64 && c2[0] == "first" && c2[1] == "second"
+    // A bare number with no timing line under it is a lyric, not an index.
+    let c3: Vec<str> = parse_text("1999\nwas a year")
+    assert c3.len() == 2u64 && c3[0] == "1999"
+    // CRLF is normalised before the index lookahead reads the next line.
+    let c4: Vec<str> = parse_text("1\r\n00:00:01,000 --> 00:00:04,000\r\nline")
+    assert c4.len() == 1u64 && c4[0] == "line"
+    // One or several leading .lrc tags go; a tag with no text is furniture.
+    let c5: Vec<str> = parse_text("[00:01.00]hello")
+    assert c5.len() == 1u64 && c5[0] == "hello"
+    let c6: Vec<str> = parse_text("[00:01.00][00:05.00]again")
+    assert c6.len() == 1u64 && c6[0] == "again"
+    assert parse_text("[00:01.00]").len() == 0u64
+    // Metadata goes, but a bracket too long to be a label is a lyric.
+    let c7: Vec<str> = parse_text("[ti:Song]\nwords")
+    assert c7.len() == 1u64 && c7[0] == "words"
+    let c8: Vec<str> = parse_text("$long\nwords")
+    assert c8.len() == 2u64 && c8[0] == long && c8[1] == "words"
+    // Not a section word, so it survives.
+    let c9: Vec<str> = parse_text("[spoken]\nwords")
+    assert c9.len() == 2u64 && c9[0] == "[spoken]" && c9[1] == "words"
+    // BOM, U+3000 and \x1c are all whitespace to Python, and runs collapse.
+    let c10: Vec<str> = parse_text("\u{feff}  a \t b  ")
+    assert c10.len() == 1u64 && c10[0] == "a b"
+    let c11: Vec<str> = parse_text("a\u{3000}\u{3000}b")
+    assert c11.len() == 1u64 && c11[0] == "a b"
+    let c12: Vec<str> = parse_text("a\u{1c}b")
+    assert c12.len() == 1u64 && c12[0] == "a b"
+}
+
+test "section labels are dropped under python simple folding" {
+    let labels: [str; 9] = [
+        "[Chorus]", "(verse)", "【サビ】", "[INTRO]", "[Pre-Chorus]", "[pre chorus]",
+        "[prechorus]", "[ſolo]", "[İntro]",
+    ]
+    for label in labels {
+        let got: Vec<str> = parse_text("$label\nwords")
+        assert got.len() == 1u64 && got[0] == "words"
+    }
+    let bolo: Vec<str> = parse_text("[ßolo]\nwords")
+    assert bolo.len() == 2u64 && bolo[0] == "[ßolo]" && bolo[1] == "words"
+}
+
+test "decode matches python not whatwg" {
+    let uta: [u8; 3] = [0xE6, 0xAD, 0x8C]
+    assert decode(uta) == "歌"
+    let euc: [u8; 2] = [0xB2, 0xCE]
+    assert decode(euc) == "ｲﾎ"
+    let div: [u8; 2] = [0xA1, 0xE0]
+    assert decode(div) == "÷"
+    let lead: [u8; 1] = [0x81]
+    assert decode(lead) == "\u{fffd}"
+    let pua: [u8; 1] = [0xA0]
+    assert decode(pua) == "\u{f8f0}"
+    let pua2: [u8; 1] = [0xFF]
+    assert decode(pua2) == "\u{f8f3}"
+    let ucc: [u8; 2] = [0x89, 0xCC]
+    assert decode(ucc) == "歌"
+    let ucc2: [u8; 2] = [0x89, 0x4C]
+    assert decode(ucc2) == "鵜"
+    let cent: [u8; 2] = [0xA1, 0xF1]
+    assert decode(cent) == "¢"
+    let pound: [u8; 2] = [0xA1, 0xF2]
+    assert decode(pound) == "£"
+}

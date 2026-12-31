@@ -361,7 +361,7 @@ pub fn read(bytes: [u8]) -> Vec<Line> {
     } else {
         0u64
     }
-    let text: str = decode_lossy(bytes[start..bytes.len()])
+    let text: str = pystr.decode_utf8_lossy(bytes[start..bytes.len()])
     parse(text)
 }
 
@@ -377,95 +377,6 @@ pub fn write(path: str, lines: [Line], trailing_newline: bool) -> str needs { st
     let text: str = compose(lines, trailing_newline)?
     std.sys.Fs.write(path, std.bytes.of_str(text))?
     path.clone()
-}
-
-/// UTF-8 decode with U+FFFD replacement, following Python's "maximal subpart"
-/// rule for invalid sequences.
-priv fn decode_lossy(bytes: [u8]) -> str {
-    let b: std.text.Builder = std.text.Builder.with_capacity(bytes.len())
-    let n: u64 = bytes.len()
-    let i: u64 = 0u64
-    while i < n {
-        let first: u8 = bytes[i]
-        let need: u64 = if first < 0x80u8 {
-            0u64
-        } else if first >= 0xC2u8 && first <= 0xDFu8 {
-            2u64
-        } else if first >= 0xE0u8 && first <= 0xEFu8 {
-            3u64
-        } else if first >= 0xF0u8 && first <= 0xF4u8 {
-            4u64
-        } else {
-            0u64
-        }
-        if need == 0u64 {
-            // ASCII or an invalid lead byte.
-            if first < 0x80u8 {
-                b.push_byte(first)
-            } else {
-                b.push_char(std.text.Char(0xFFFDu32))
-            }
-            i += 1u64
-            continue
-        }
-        // Check continuation bytes and the overlong/surrogate/range bounds.
-        let ok: bool = i + need <= n
-        let size: u64 = need
-        if ok {
-            let k: u64 = 1u64
-            while k < need {
-                let cb: u8 = bytes[i + k]
-                if (cb & 0xC0u8) != 0x80u8 {
-                    ok = false
-                    size = k
-                    break
-                }
-                k += 1u64
-            }
-        }
-        if ok {
-            let cp: u32 = scalar_of(bytes, i, need)
-            let valid: bool = if need == 2u64 {
-                cp >= 0x80u32
-            } else if need == 3u64 {
-                cp >= 0x800u32 && !(cp >= 0xD800u32 && cp <= 0xDFFFu32)
-            } else {
-                cp >= 0x10000u32 && cp <= 0x10FFFFu32
-            }
-            if valid {
-                b.push_char(std.text.Char(cp))
-                i += need
-                continue
-            }
-            // Overlong/surrogate/out-of-range: replace the maximal valid prefix.
-            b.push_char(std.text.Char(0xFFFDu32))
-            i += 1u64
-            continue
-        }
-        // Truncated or bad continuation: replace the maximal valid prefix (lead + good continuations).
-        b.push_char(std.text.Char(0xFFFDu32))
-        if size < 1u64 {
-            i += 1u64
-        } else {
-            i += size
-        }
-    }
-    b.finish()
-}
-
-priv fn scalar_of(bytes: [u8], at: u64, need: u64) -> u32 {
-    if need == 2u64 {
-        (bytes[at] & 0x1Fu8).to_u32() * 64u32 + (bytes[at + 1u64] & 0x3Fu8).to_u32()
-    } else if need == 3u64 {
-        (bytes[at] & 0x0Fu8).to_u32() * 4096u32
-            + (bytes[at + 1u64] & 0x3Fu8).to_u32() * 64u32
-            + (bytes[at + 2u64] & 0x3Fu8).to_u32()
-    } else {
-        (bytes[at] & 0x07u8).to_u32() * 262144u32
-            + (bytes[at + 1u64] & 0x3Fu8).to_u32() * 4096u32
-            + (bytes[at + 2u64] & 0x3Fu8).to_u32() * 64u32
-            + (bytes[at + 3u64] & 0x3Fu8).to_u32()
-    }
 }
 
 /// Return human-readable problems, worst first. Empty list means clean.

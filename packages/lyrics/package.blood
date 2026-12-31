@@ -1,0 +1,15 @@
+/// `lyrics`: reading the lyric file a user uploads for alignment.
+///
+/// Plain text, `.lrc` with wrong or partial timestamps, `.srt` with indices and cue
+/// timings, and Shift-JIS / EUC-JP all reduce to an ordered list of lyric lines with
+/// the timestamps and furniture removed. Port of `reference/python/src/stt2lrc/lyrics.py`.
+Package {
+    name: "lyrics"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    test_caps: [.Fs, .Env, .Clock, .Random, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "pystr" }
+    ]
+}

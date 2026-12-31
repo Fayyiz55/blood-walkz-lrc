@@ -89,6 +89,85 @@ pub fn rstrip(s: str) -> str {
     s[0u64..end].clone()
 }
 
+/// UTF-8 decode with U+FFFD replacement, following Python's "maximal subpart"
+/// rule for invalid sequences (`errors="replace"`).
+pub fn decode_utf8_lossy(bytes: [u8]) -> str {
+    let b: std.text.Builder = std.text.Builder.with_capacity(bytes.len())
+    let n: u64 = bytes.len()
+    let i: u64 = 0u64
+    while i < n {
+        let first: u8 = bytes[i]
+        if first < 0x80u8 {
+            b.push_byte(first)
+            i += 1u64
+            continue
+        }
+        let need: u64 = if first >= 0xC2u8 && first <= 0xDFu8 {
+            2u64
+        } else if first >= 0xE0u8 && first <= 0xEFu8 {
+            3u64
+        } else if first >= 0xF0u8 && first <= 0xF4u8 {
+            4u64
+        } else {
+            0u64
+        }
+        if need == 0u64 {
+            b.push_char(std.text.Char(0xFFFDu32))
+            i += 1u64
+            continue
+        }
+        // The second byte's allowed range is narrowed by the lead byte.
+        let lo: u8 = 0x80u8
+        let hi: u8 = 0xBFu8
+        if need == 3u64 && first == 0xE0u8 {
+            lo = 0xA0u8
+        }
+        if need == 3u64 && first == 0xEDu8 {
+            hi = 0x9Fu8
+        }
+        if need == 4u64 && first == 0xF0u8 {
+            lo = 0x90u8
+        }
+        if need == 4u64 && first == 0xF4u8 {
+            hi = 0x8Fu8
+        }
+        if i + 1u64 >= n || bytes[i + 1u64] < lo || bytes[i + 1u64] > hi {
+            b.push_char(std.text.Char(0xFFFDu32))
+            i += 1u64
+            continue
+        }
+        let taken: u64 = 2u64
+        while taken < need && i + taken < n && bytes[i + taken] >= 0x80u8 && bytes[i + taken] <= 0xBFu8 {
+            taken += 1u64
+        }
+        if taken == need {
+            let cp: u32 = scalar_of(bytes, i, need)
+            b.push_char(std.text.Char(cp))
+            i += need
+            continue
+        }
+        // Truncated or interrupted: one replacement for the maximal subpart.
+        b.push_char(std.text.Char(0xFFFDu32))
+        i += taken
+    }
+    b.finish()
+}
+
+priv fn scalar_of(bytes: [u8], at: u64, need: u64) -> u32 {
+    if need == 2u64 {
+        (bytes[at] & 0x1Fu8).to_u32() * 64u32 + (bytes[at + 1u64] & 0x3Fu8).to_u32()
+    } else if need == 3u64 {
+        (bytes[at] & 0x0Fu8).to_u32() * 4096u32
+            + (bytes[at + 1u64] & 0x3Fu8).to_u32() * 64u32
+            + (bytes[at + 2u64] & 0x3Fu8).to_u32()
+    } else {
+        (bytes[at] & 0x07u8).to_u32() * 262144u32
+            + (bytes[at + 1u64] & 0x3Fu8).to_u32() * 4096u32
+            + (bytes[at + 2u64] & 0x3Fu8).to_u32() * 64u32
+            + (bytes[at + 3u64] & 0x3Fu8).to_u32()
+    }
+}
+
 /// Python's `re.sub(r"\s+", " ", s).strip()`: collapse every run of whitespace to
 /// one ASCII space and trim both ends.
 pub fn collapse_spaces(s: str) -> str {
