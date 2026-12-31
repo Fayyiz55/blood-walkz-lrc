@@ -1,0 +1,19 @@
+# Blood build output and cache
+.blood/
+target/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Runtime work directory
+work/
