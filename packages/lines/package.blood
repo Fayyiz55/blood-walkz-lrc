@@ -1,0 +1,15 @@
+/// `lines`: turning word timings into lyric lines.
+///
+/// The model's own segments, pauses, sentence enders and length caps make the
+/// boundaries; short scraps join a neighbour, over-long groups split at their
+/// widest internal gap, and looped lines collapse. Port of
+/// `reference/python/src/stt2lrc/lines.py`.
+Package {
+    name: "lines"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "pystr" }
+    ]
+}

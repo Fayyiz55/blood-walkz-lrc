@@ -1,0 +1,569 @@
+namespace lines
+
+// Turning word timings into lyric lines. Port of `reference/python/src/stt2lrc/lines.py`.
+//
+// * Every pattern uses Python's `\s` (`pystr.is_space`) and `strip()`/`rstrip()`.
+// * The three Japanese-spacing substitutions use look-around; they are written as
+//   scans over scalars (`drop_between_wide`, `drop_before_mark`, `drop_after_open`).
+// * `max`/`min` over floats follow Python: a NaN keeps the running value.
+
+pub const PAUSE: f64 = 0.35
+pub const MAX_CHARS: u64 = 26u64
+pub const MAX_CHARS_LATIN: u64 = 56u64
+pub const MAX_SECONDS: f64 = 7.0
+pub const MIN_SECONDS: f64 = 0.35
+pub const MAX_REPEAT: i64 = 1i64
+
+/// A word as the line builder reads it: text, start, end, and the model segment
+/// it came from (`None` when the caller's words carry no segment).
+pub struct Word {
+    pub text: str
+    pub start: f64
+    pub end: f64
+    pub segment: Option<i64>
+}
+
+/// One lyric line: text, start, end.
+pub struct Segment {
+    pub text: str
+    pub start: f64
+    pub end: f64
+}
+
+pub fn word(text: str, start: f64, end: f64) -> Word {
+    Word { text: text.clone(), start: start, end: end, segment: .None }
+}
+
+pub fn segment(text: str, start: f64, end: f64) -> Segment {
+    Segment { text: text.clone(), start: start, end: end }
+}
+
+// ---- character classes -------------------------------------------------------
+
+priv fn is_ender(c: u32) -> bool {
+    c == 0x3001u32 || c == 0x3002u32 || c == 0xFF01u32 || c == 0xFF1Fu32
+        || c == 0x2026u32 || c == 0x2025u32 || c == 0x21u32 || c == 0x3Fu32
+}
+
+priv fn is_closer(c: u32) -> bool {
+    c == 0x300Du32 || c == 0x300Fu32 || c == 0xFF09u32 || c == 0x3011u32
+        || c == 0x3015u32 || c == 0x300Bu32 || c == 0x22u32 || c == 0x27u32
+}
+
+priv fn is_mark(c: u32) -> bool {
+    c == 0x3001u32 || c == 0x3002u32 || c == 0xFF01u32 || c == 0xFF1Fu32
+        || c == 0x2026u32 || c == 0x300Du32 || c == 0x300Fu32 || c == 0xFF09u32
+}
+
+priv fn is_opener(c: u32) -> bool {
+    c == 0x300Cu32 || c == 0x300Eu32 || c == 0xFF08u32
+}
+
+priv fn last_scalar(s: str) -> u32 {
+    let n: u64 = s.len()
+    let start: u64 = n - 1u64
+    while start > 0u64 && (s.byte(start) & 0xC0u8) == 0x80u8 {
+        start -= 1u64
+    }
+    let d: std.text.Decoded = std.text.decode_char(s, start)
+    d.c
+}
+
+// ---- python float min/max ----------------------------------------------------
+
+priv fn py_max(a: f64, b: f64) -> f64 {
+    if b > a { b } else { a }
+}
+
+priv fn py_min(current: f64, next: f64) -> f64 {
+    if next < current { next } else { current }
+}
+
+// ---- text building -----------------------------------------------------------
+
+fn char_count(text: str) -> u64 {
+    let total: u64 = 0u64
+    for c: u32 in text.chars() {
+        let _ = c
+        total += 1u64
+    }
+    total
+}
+
+/// `_japanese_ratio`: share of scalars in the kana and unified ideograph blocks.
+pub fn japanese_ratio(text: str) -> f64 {
+    let total: u64 = 0u64
+    let count: u64 = 0u64
+    for c: u32 in text.chars() {
+        total += 1u64
+        if (c >= 0x3040u32 && c <= 0x30FFu32) || (c >= 0x4E00u32 && c <= 0x9FFFu32) {
+            count += 1u64
+        }
+    }
+    if total == 0u64 {
+        return 0.0
+    }
+    count.to_f64() / total.to_f64()
+}
+
+/// `_cap`: 26 characters for Japanese-majority text, 56 for Latin.
+pub fn cap(text: str) -> u64 {
+    if japanese_ratio(text) > 0.3 {
+        MAX_CHARS
+    } else {
+        MAX_CHARS_LATIN
+    }
+}
+
+/// `re.sub(r"(?<=[^\x00-\x7F])\s+(?=[^\x00-\x7F])", "", text)`.
+priv fn drop_between_wide(text: str) -> str {
+    let cs: Vec<u32> = []
+    for c: u32 in text.chars() {
+        cs.push(c)
+    }
+    let b: std.text.Builder = std.text.Builder.with_capacity(text.len())
+    let n: u64 = cs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let c: u32 = cs[i]
+        if pystr.is_space(c) {
+            let j: u64 = i
+            while j < n && pystr.is_space(cs[j]) {
+                j += 1u64
+            }
+            let before_wide: bool = i > 0u64 && cs[i - 1u64] >= 128u32
+            let after_wide: bool = j < n && cs[j] >= 128u32
+            if !(before_wide && after_wide) {
+                let k: u64 = i
+                while k < j {
+                    b.push_char(std.text.Char(cs[k]))
+                    k += 1u64
+                }
+            }
+            i = j
+        } else {
+            b.push_char(std.text.Char(c))
+            i += 1u64
+        }
+    }
+    b.finish()
+}
+
+/// `re.sub(r"\s+(?=[、。！？…」』）])", "", text)`.
+priv fn drop_before_mark(text: str) -> str {
+    let cs: Vec<u32> = []
+    for c: u32 in text.chars() {
+        cs.push(c)
+    }
+    let b: std.text.Builder = std.text.Builder.with_capacity(text.len())
+    let n: u64 = cs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let c: u32 = cs[i]
+        if pystr.is_space(c) {
+            let j: u64 = i
+            while j < n && pystr.is_space(cs[j]) {
+                j += 1u64
+            }
+            let matches: bool = j < n && is_mark(cs[j])
+            if !matches {
+                let k: u64 = i
+                while k < j {
+                    b.push_char(std.text.Char(cs[k]))
+                    k += 1u64
+                }
+            }
+            i = j
+        } else {
+            b.push_char(std.text.Char(c))
+            i += 1u64
+        }
+    }
+    b.finish()
+}
+
+/// `re.sub(r"(?<=[「『（])\s+", "", text)`.
+priv fn drop_after_open(text: str) -> str {
+    let cs: Vec<u32> = []
+    for c: u32 in text.chars() {
+        cs.push(c)
+    }
+    let b: std.text.Builder = std.text.Builder.with_capacity(text.len())
+    let n: u64 = cs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let c: u32 = cs[i]
+        if pystr.is_space(c) {
+            let j: u64 = i
+            while j < n && pystr.is_space(cs[j]) {
+                j += 1u64
+            }
+            let matches: bool = i > 0u64 && is_opener(cs[i - 1u64])
+            if !matches {
+                let k: u64 = i
+                while k < j {
+                    b.push_char(std.text.Char(cs[k]))
+                    k += 1u64
+                }
+            }
+            i = j
+        } else {
+            b.push_char(std.text.Char(c))
+            i += 1u64
+        }
+    }
+    b.finish()
+}
+
+/// `_text`: join, collapse whitespace, then drop the model's spaces inside Japanese.
+priv fn text_of(words: [Word], group: Vec<u64>) -> str {
+    let pieces: Vec<str> = []
+    for index in group {
+        let piece: str = words[index].text.clone()
+        if piece.len() > 0u64 {
+            pieces.push(piece)
+        }
+    }
+    let spaced: bool = false
+    let i: u64 = 0u64
+    while i < pieces.len() {
+        let p: str = pieces[i]
+        if p != pystr.strip(p) {
+            spaced = true
+            break
+        }
+        i += 1u64
+    }
+    let joined: str = ""
+    if spaced {
+        for p in pieces {
+            joined.push(p)
+        }
+    } else {
+        let k: u64 = 0u64
+        while k < pieces.len() {
+            if k > 0u64 {
+                joined.push(" ")
+            }
+            joined.push(pieces[k])
+            k += 1u64
+        }
+    }
+    let collapsed: str = pystr.collapse_spaces(joined)
+    let text: str = collapsed.clone()
+    if japanese_ratio(collapsed) > 0.3 {
+        let t1: str = drop_between_wide(collapsed)
+        let t2: str = drop_before_mark(t1)
+        let t3: str = drop_after_open(t2)
+        text = t3
+    }
+    pystr.strip(text)
+}
+
+/// `_ends_line`.
+priv fn ends_line(w: Word) -> bool {
+    let text: str = pystr.rstrip(w.text)
+    if text.len() == 0u64 {
+        return false
+    }
+    let last: u32 = last_scalar(text)
+    if is_ender(last) {
+        return true
+    }
+    if is_closer(last) {
+        for c: u32 in text.chars() {
+            if is_ender(c) {
+                return true
+            }
+        }
+        return false
+    }
+    false
+}
+
+// ---- grouping ----------------------------------------------------------------
+
+/// `_segment_breaks`: indices where the model started a new segment.
+priv fn segment_breaks(words: [Word]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 1u64
+    while i < words.len() {
+        let previous: Option<i64> = words[i - 1u64].segment
+        let current: Option<i64> = words[i].segment
+        if previous != current {
+            out.push(i)
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// `_split_at`: slice the index stream at `cuts`, keeping every word once.
+priv fn split_at(words_len: u64, cuts: Vec<u64>) -> Vec<Vec<u64>> {
+    let pieces: Vec<Vec<u64>> = []
+    if cuts.len() == 0u64 {
+        let all: Vec<u64> = []
+        let k: u64 = 0u64
+        while k < words_len {
+            all.push(k)
+            k += 1u64
+        }
+        pieces.push(all)
+        return pieces
+    }
+    let start: u64 = 0u64
+    for cut in cuts {
+        if cut > start {
+            let piece: Vec<u64> = []
+            let k: u64 = start
+            while k < cut {
+                piece.push(k)
+                k += 1u64
+            }
+            pieces.push(piece)
+            start = cut
+        }
+    }
+    if start < words_len {
+        let tail: Vec<u64> = []
+        let k: u64 = start
+        while k < words_len {
+            tail.push(k)
+            k += 1u64
+        }
+        pieces.push(tail)
+    }
+    pieces
+}
+
+/// `_split_on_pauses`: pauses and sentence enders inside one segment.
+priv fn split_on_pauses(words: [Word], piece: Vec<u64>) -> Vec<Vec<u64>> {
+    let groups: Vec<Vec<u64>> = []
+    let current: Vec<u64> = []
+    let offset: u64 = 0u64
+    while offset < piece.len() {
+        let index: u64 = piece[offset]
+        if current.len() > 0u64 {
+            let previous: u64 = current[current.len() - 1u64]
+            if words[index].start - words[previous].end >= PAUSE {
+                groups.push(current)
+                current = []
+            }
+        }
+        current.push(index)
+        // A word at the very end has no following word, so its punctuation never splits.
+        if offset + 1u64 < piece.len() && ends_line(words[index]) {
+            groups.push(current)
+            current = []
+        }
+        offset += 1u64
+    }
+    if current.len() > 0u64 {
+        groups.push(current)
+    }
+    groups
+}
+
+/// `_duration`: `group[-1].end - group[0].start`.
+priv fn duration(words: [Word], group: Vec<u64>) -> f64 {
+    let last: u64 = group[group.len() - 1u64]
+    let first: u64 = group[0u64]
+    words[last].end - words[first].start
+}
+
+priv fn joined_indices(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(a.len() + b.len())
+    for x in a {
+        out.push(x)
+    }
+    for x in b {
+        out.push(x)
+    }
+    out
+}
+
+/// `_normalise`: glue scraps (groups shorter than MIN_SECONDS) onto a neighbour.
+priv fn normalise(words: [Word], groups: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+    let result: Vec<Vec<u64>> = []
+    let carry: Vec<u64> = []
+    for group in groups {
+        let dur: f64 = duration(words, group)
+        if dur < MIN_SECONDS && (result.len() > 0u64 || carry.len() > 0u64) {
+            if result.len() > 0u64 {
+                let last: u64 = result.len() - 1u64
+                let previous: Vec<u64> = result[last].clone()
+                result[last] = joined_indices(previous, group)
+            } else {
+                carry = joined_indices(carry, group)
+            }
+            continue
+        }
+        if dur < MIN_SECONDS {
+            carry = group.clone()
+            continue
+        }
+        result.push(joined_indices(carry, group))
+        carry = []
+    }
+    if carry.len() > 0u64 {
+        if result.len() > 0u64 {
+            let last: u64 = result.len() - 1u64
+            let previous: Vec<u64> = result[last].clone()
+            result[last] = joined_indices(previous, carry)
+        } else {
+            result.push(carry.clone())
+        }
+    }
+    result
+}
+
+priv fn key_greater(lb: bool, lg: f64, ld: i64, rb: bool, rg: f64, rd: i64) -> bool {
+    if lb != rb {
+        return lb
+    }
+    if lg > rg {
+        return true
+    }
+    if lg < rg {
+        return false
+    }
+    if lg == rg {
+        return ld > rd
+    }
+    // NaN gap: every comparison false keeps the earlier candidate.
+    false
+}
+
+/// `_split_long`: cut an over-long group at its widest internal gap.
+priv fn split_long(words: [Word], group: Vec<u64>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    if group.len() < 2u64 {
+        out.push(group.clone())
+        return out
+    }
+    let text: str = text_of(words, group)
+    if char_count(text) <= cap(text) && duration(words, group) <= MAX_SECONDS {
+        out.push(group.clone())
+        return out
+    }
+    let mid: u64 = group.len() / 2u64
+    let best: u64 = 1u64
+    let have: bool = false
+    let b_ends: bool = false
+    let b_gap: f64 = 0.0
+    let b_dist: i64 = 0i64
+    let index: u64 = 1u64
+    while index < group.len() {
+        let prev_index: u64 = group[index - 1u64]
+        let cur_index: u64 = group[index]
+        let e: bool = ends_line(words[prev_index])
+        let gap: f64 = words[cur_index].start - words[prev_index].end
+        let d: u64 = if index > mid { index - mid } else { mid - index }
+        let dist: i64 = -(d.to_i64())
+        let better: bool = if !have {
+            true
+        } else {
+            key_greater(e, gap, dist, b_ends, b_gap, b_dist)
+        }
+        if better {
+            best = index
+            b_ends = e
+            b_gap = gap
+            b_dist = dist
+            have = true
+        }
+        index += 1u64
+    }
+    let left: Vec<u64> = group.slice(0u64, best)
+    let right: Vec<u64> = group.slice(best, group.len())
+    let left_pieces: Vec<Vec<u64>> = split_long(words, left)
+    let right_pieces: Vec<Vec<u64>> = split_long(words, right)
+    for p in left_pieces {
+        out.push(p.clone())
+    }
+    for p in right_pieces {
+        out.push(p.clone())
+    }
+    out
+}
+
+/// `_group`: the natural boundaries — segments, pauses, enders, then length caps.
+priv fn group(words: [Word]) -> Vec<Vec<u64>> {
+    let groups: Vec<Vec<u64>> = []
+    let breaks: Vec<u64> = segment_breaks(words)
+    let pieces: Vec<Vec<u64>> = split_at(words.len(), breaks)
+    for piece in pieces {
+        let on_pauses: Vec<Vec<u64>> = split_on_pauses(words, piece)
+        for g in on_pauses {
+            groups.push(g.clone())
+        }
+    }
+    let out: Vec<Vec<u64>> = []
+    for g in groups {
+        let long_pieces: Vec<Vec<u64>> = split_long(words, g)
+        for p in long_pieces {
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+/// Group words into lyric lines. `lead_in` defaults to -0.2 in the source.
+pub fn build_lines(words: [Word], lead_in: f64) -> Vec<Segment> {
+    let groups: Vec<Vec<u64>> = normalise(words, group(words))
+    let out: Vec<Segment> = []
+    for g in groups {
+        let text: str = text_of(words, g)
+        if text.len() == 0u64 {
+            continue
+        }
+        let first: u64 = g[0u64]
+        let earliest: f64 = words[first].start
+        let i: u64 = 1u64
+        while i < g.len() {
+            earliest = py_min(earliest, words[g[i]].start)
+            i += 1u64
+        }
+        let start: f64 = py_max(earliest - lead_in, 0.0)
+        let latest: f64 = words[first].end
+        let j: u64 = 1u64
+        while j < g.len() {
+            latest = py_max(latest, words[g[j]].end)
+            j += 1u64
+        }
+        out.push(Segment { text: text, start: start, end: latest })
+    }
+    out
+}
+
+/// Stop a line the model looped from running more than `limit` times
+/// (`limit` defaults to 1 in the source).
+pub fn collapse_repeats(lines: [Segment], limit: i64) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let run: i64 = 0i64
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let repeated: bool = out.len() > 0u64 && lines[i].text == out[out.len() - 1u64].text
+        if repeated {
+            run += 1i64
+            if run >= limit {
+                let last: u64 = out.len() - 1u64
+                let text: str = out[last].text.clone()
+                let start: f64 = out[last].start
+                let end: f64 = py_max(out[last].end, lines[i].end)
+                out[last] = Segment { text: text, start: start, end: end }
+                i += 1u64
+                continue
+            }
+        } else {
+            run = 0i64
+        }
+        out.push(Segment {
+            text: lines[i].text.clone(),
+            start: lines[i].start,
+            end: lines[i].end,
+        })
+        i += 1u64
+    }
+    out
+}
