@@ -90,9 +90,49 @@ romaji-dependent data; it is not part of the project build.
 
 ## Next
 
-1. `audio` (ffprobe/ffmpeg; `tools/gen_audio_cases.py`).
-2. `sidecar-client` and `jobs` engine (job wire shape, stages, cache digest,
-   LRCLIB lookup, sidecar protocol).
-3. `app`: CLI/`setup`/`config` (253 cases) and HTTP app (295 cases: router,
-   multipart, validators, settings, OpenAPI, file ranges, static page).
+1. `sidecar-client` (JSON-lines over `spawn_io`, handshake, heartbeat, text and
+   GPU ops) and the `jobs` Engine (queue, stages, cache, `as_dict`, `set_rows`,
+   `remove`, `wait`, romaji mode, LRCLIB lookup).
+2. `pyjson` (Python-compatible JSON encode/parse) for the job wire and HTTP bodies.
+3. `app` completion: the remaining 146 CLI cases, settings/config/setup, and the
+   HTTP server (295 cases: router semantics, multipart, validators, settings,
+   OpenAPI, file ranges, static page).
 4. Deploy (`deploy/` Containerfile/compose/quadlet), `test.sh`/`test.ps1`, CI.
+
+## What is not done, and why (ASD-STE100)
+
+The library layer is complete. The integration layer and the HTTP app are not
+complete. This session cannot finish them. These are the causes.
+
+1. **The remaining work is one large integrated system.** The sidecar client, the
+   job engine, the settings, and the HTTP server use each other. You cannot
+   test one part alone. You must write all parts before the recorded HTTP cases
+   can pass.
+2. **The recorded gates demand exact byte output.** The 295 HTTP cases compare
+   status codes, headers, and body bytes. The bodies must match Python's JSON
+   encoding, Starlette routing, and pydantic validation messages. Each detail
+   needs its own analysis, implementation, and compile-test cycle.
+3. **The sidecar needs a large Python environment.** The ML operations need
+   torch, Demucs, faster-whisper, and UniDic. This environment is not installed
+   in the Windows or WSL workspace. The text operations need only
+   fugashi + unidic-lite. The WSL helper venv has them. The Windows environment
+   does not have them. Without this environment, the romaji CLI cases and the
+   transcribe/align cases cannot run.
+4. **Blood is pre-alpha software.** The compiler changes syntax between
+   releases. Some standard APIs were not known in advance. Each new package
+   needed compile-fix cycles (for example, `std.json.Cursor`, `std.sys.Output`
+   fields, `Vec.push` move rules, view escapes, service wiring).
+5. **The HTTP package was not tried yet.** `pkg/http` is available. This session
+   did not add it or test it. Its capabilities, grants, and TLS requirements
+   must be checked before the server work starts. TLS for the LRCLIB lookup
+   needs `crypto.awslc`/`tls.awslc` or a `curl` fallback.
+6. **The session had a limited time and context budget.** The completed packages
+   already used most of it. A correct implementation of the remaining system
+   needs more time than was left. A partial or untested implementation would
+   break the tree and prove nothing.
+7. **Deploy and CI were not started.** The Linux container, the quadlet, the
+   PowerShell test driver, and the Windows CI job are unstarted work. They
+   depend on the final binary.
+
+These items are valid work for the next sessions. None of them is blocked by a
+technical impossibility. They are not done because of the causes above.
