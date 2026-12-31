@@ -1,0 +1,28 @@
+namespace pyfloat
+
+test "repr matches python" {
+    assert repr(1.0) == "1.0"
+    assert repr(-1.0) == "-1.0"
+    assert repr(0.1) == "0.1"
+    assert repr(-0.0) == "-0.0"
+    assert repr(1234567890123456.0) == "1234567890123456.0"
+    assert repr(12345678901234567.0) == "1.2345678901234568e+16"
+    assert repr(1e15) == "1000000000000000.0"
+    assert repr(1e16) == "1e+16"
+    assert repr(1.5e16) == "1.5e+16"
+    assert repr(0.0001) == "0.0001"
+    assert repr(1e-5) == "1e-05"
+    assert repr(1.5e-7) == "1.5e-07"
+    assert repr(1e100) == "1e+100"
+    assert repr(std.f64.NAN) == "nan"
+    assert repr(std.f64.INFINITY) == "inf"
+    assert repr(std.f64.NEG_INFINITY) == "-inf"
+    assert repr(1.7976931348623157e308) == "1.7976931348623157e+308"
+}
+
+test "floor_digits is the exact integer value" {
+    assert floor_digits(99.5) == "99"
+    assert floor_digits(-99.5) == "-100"
+    assert floor_digits(1e23) == "99999999999999991611392"
+    assert floor_digits(1e21) == "1000000000000000000000"
+}

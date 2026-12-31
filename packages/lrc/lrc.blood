@@ -1,0 +1,506 @@
+namespace lrc
+
+// The `.lrc` contract: UTF-8, no BOM, LF only, `[mm:ss.xx]` centiseconds zero padded,
+// no metadata tags written, no trailing newline. Japanese lines are two lines on one
+// timestamp; English-only lines are emitted once.
+//
+// Traps carried over from the Python original:
+//
+// * `_centiseconds` is `floor(x*100 + 0.5)` — half up, toward +inf.
+// * The rounded value is a Python int of arbitrary size, so it is carried as
+//   decimal digits and long-divided by 6000 and 100.
+// * `seconds * 100.0 + 0.5` overflowing to infinity raises OverflowError, the way
+//   Python's `math.floor` does; a non-finite input raises ValueError first.
+// * `\d` is any Unicode decimal digit, and `str.isspace()` includes `\x1c`..`\x1f`.
+
+/// A failure worth showing verbatim; carries the Python-shaped message.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+/// One rendered lyric line: a timestamp in seconds and the text shown at it.
+pub struct Line {
+    pub time: f64
+    pub text: str
+}
+
+/// Consume up to `max` Unicode decimal digits starting at byte `from`.
+/// Returns `(value, next offset, count)`.
+priv fn take_digits(text: str, from: u64, max: u64) -> (u32, u64, u64) {
+    let at: u64 = from
+    let value: u32 = 0u32
+    let count: u64 = 0u64
+    let n: u64 = text.len()
+    while at < n && count < max {
+        let d: std.text.Decoded = std.text.decode_char(text, at)
+        let c: u32 = d.c
+        if pystr.decimal_value(c) is .Some(dv) {
+            value = value * 10u32 + dv
+            count += 1u64
+            at += d.len
+        } else {
+            break
+        }
+    }
+    (value, at, count)
+}
+
+/// `[0-5]?\d`: greedy, so an ASCII digit 0..5 takes a second `\d` when one follows.
+/// `[0-5]` is ASCII while `\d` is any decimal digit.
+priv fn take_seconds(text: str, from: u64) -> (u32, u64, u64) {
+    let n: u64 = text.len()
+    if from < n {
+        let d1: std.text.Decoded = std.text.decode_char(text, from)
+        let c1: u32 = d1.c
+        if c1 >= 48u32 && c1 <= 53u32 {
+            let at2: u64 = from + d1.len
+            if at2 < n {
+                let d2: std.text.Decoded = std.text.decode_char(text, at2)
+                let c2: u32 = d2.c
+                if pystr.decimal_value(c2) is .Some(dv2) {
+                    return ((c1 - 48u32) * 10u32 + dv2, at2 + d2.len, 2u64)
+                }
+            }
+        }
+    }
+    take_digits(text, from, 1u64)
+}
+
+/// A matched timestamp tag: `end` is the byte offset just past `]`.
+priv struct Tag {
+    end: u64
+    minutes: u32
+    whole: u32
+    fraction: Option<(u32, u64)>
+}
+
+// `_TAG = r"\[(\d{1,3}):([0-5]?\d)(?:[.:](\d{1,3}))?\]"`, anchored at `from`.
+priv fn match_tag(text: str, from: u64) -> Option<Tag> {
+    let n: u64 = text.len()
+    if from >= n {
+        return .None
+    }
+    let d0: std.text.Decoded = std.text.decode_char(text, from)
+    let c0: u32 = d0.c
+    if c0 != 91u32 {
+        return .None
+    }
+    let at: u64 = from + d0.len
+    let (minutes, after_minutes, mcount) = take_digits(text, at, 3u64)
+    if mcount == 0u64 || after_minutes >= n {
+        return .None
+    }
+    let dc: std.text.Decoded = std.text.decode_char(text, after_minutes)
+    let cc: u32 = dc.c
+    if cc != 58u32 {
+        return .None
+    }
+    let (whole, after_seconds, scount) = take_seconds(text, after_minutes + dc.len)
+    if scount == 0u64 {
+        return .None
+    }
+    let frac: Option<(u32, u64)> = .None
+    let after_frac: u64 = after_seconds
+    if after_seconds < n {
+        let ds: std.text.Decoded = std.text.decode_char(text, after_seconds)
+        let cs: u32 = ds.c
+        if cs == 46u32 || cs == 58u32 {
+            let (fv, digits_end, fcount) = take_digits(text, after_seconds + ds.len, 3u64)
+            if fcount > 0u64 {
+                frac = .Some((fv, fcount))
+                after_frac = digits_end
+            }
+        }
+    }
+    if after_frac >= n {
+        return .None
+    }
+    let de: std.text.Decoded = std.text.decode_char(text, after_frac)
+    let ce: u32 = de.c
+    if ce != 93u32 {
+        return .None
+    }
+    .Some(Tag {
+        end: after_frac + de.len,
+        minutes: minutes,
+        whole: whole,
+        fraction: frac,
+    })
+}
+
+// `_METADATA = r"\[[a-zA-Z]+:[^\]]*\]"`, anchored at `from`; returns the end offset.
+priv fn match_metadata(text: str, from: u64) -> Option<u64> {
+    let n: u64 = text.len()
+    if from >= n || text.byte(from) != 91u8 {
+        return .None
+    }
+    let at: u64 = from + 1u64
+    while at < n && is_ascii_alpha(text.byte(at)) {
+        at += 1u64
+    }
+    if at == from + 1u64 || at >= n || text.byte(at) != 58u8 {
+        return .None
+    }
+    let close: u64 = at + 1u64
+    while close < n {
+        if text.byte(close) == 93u8 {
+            return .Some(close + 1u64)
+        }
+        close += 1u64
+    }
+    .None
+}
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+/// The value of a matched tag: `minutes*60 + whole + fraction`.
+priv fn tag_seconds(tag: Tag) -> f64 {
+    let seconds: f64 = tag.minutes.to_f64() * 60.0 + tag.whole.to_f64()
+    if tag.fraction is .Some(fr) {
+        let (fv, fcount) = fr
+        let places: f64 = if fcount == 1u64 {
+            10.0
+        } else if fcount == 2u64 {
+            100.0
+        } else {
+            1000.0
+        }
+        seconds + fv.to_f64() / places
+    } else {
+        seconds
+    }
+}
+
+/// `_centiseconds`, as the exact decimal digits of Python's unbounded int.
+priv fn centiseconds(seconds: f64) -> str fails { Error } {
+    if !std.f64.is_finite(seconds) {
+        let shown: str = if std.f64.is_nan(seconds) {
+            "nan"
+        } else if seconds > 0.0 {
+            "inf"
+        } else {
+            "-inf"
+        }
+        fail Error { message: "ValueError: timestamp is not finite: $shown" }
+    }
+    let scaled: f64 = std.f64.floor(seconds * 100.0 + 0.5)
+    if !std.f64.is_finite(scaled) {
+        fail Error { message: "OverflowError: cannot convert float infinity to integer" }
+    }
+    let digits: str = std.text.fmt_f64_fixed(scaled, 0u64)
+    if digits.starts_with("-") {
+        return "0"
+    }
+    digits
+}
+
+/// Long division of a decimal digit string: `(quotient, remainder)`.
+priv fn divmod_decimal(digits: str, divisor: u32) -> (str, u32) {
+    let b: std.text.Builder = std.text.Builder.with_capacity(digits.len())
+    let rem: u64 = 0u64
+    let dv: u64 = divisor.to_u64()
+    for ch: u32 in digits.chars() {
+        let d: u64 = if ch >= 48u32 && ch <= 57u32 {
+            (ch - 48u32).to_u64()
+        } else {
+            0u64
+        }
+        let cur: u64 = rem * 10u64 + d
+        let part: u64 = cur / dv
+        rem = cur % dv
+        if b.len() > 0u64 || part != 0u64 {
+            b.push_byte(48u8 + part.to_u8())
+        }
+    }
+    if b.len() == 0u64 {
+        b.push_byte(48u8)
+    }
+    (b.finish(), rem.to_u32())
+}
+
+/// `2.4` -> `[00:02.40]`. Rounds half up and carries into seconds and minutes.
+pub fn format_timestamp(seconds: f64) -> str fails { Error } {
+    let total: str = centiseconds(seconds)?
+    let (minutes, rest) = divmod_decimal(total, 6000u32)
+    let rest_str: str = ""
+    rest_str.push_u64(rest.to_u64())
+    let (whole, centis) = divmod_decimal(rest_str, 100u32)
+    let centis_str: str = ""
+    centis_str.push_u64(centis.to_u64())
+    let b: std.text.Builder = std.text.Builder.with_capacity(16u64)
+    b.push_byte(91u8)
+    push_2(mut b, minutes)
+    b.push_byte(58u8)
+    push_2(mut b, whole)
+    b.push_byte(46u8)
+    push_pad2(mut b, centis_str)
+    b.push_byte(93u8)
+    b.finish()
+}
+
+// Push `digits` zero-padded to at least two characters.
+priv fn push_pad2(mut b: std.text.Builder, digits: str) {
+    if digits.len() < 2u64 {
+        b.push_byte(48u8)
+    }
+    b.push_str(digits)
+}
+
+// `divmod_decimal` returns an unpadded decimal string; pad it to two for `{:02d}`.
+priv fn push_2(mut b: std.text.Builder, digits: str) {
+    push_pad2(mut b, digits)
+}
+
+/// Parse a single leading tag; `None` if `text` does not start with one.
+pub fn parse_timestamp(text: str) -> Option<f64> {
+    if match_tag(text, 0u64) is .Some(tag) {
+        .Some(tag_seconds(tag))
+    } else {
+        .None
+    }
+}
+
+/// Render lines to `.lrc` text.
+pub fn compose(lines: [Line], trailing_newline: bool) -> str fails { Error } {
+    let b: std.text.Builder = std.text.Builder.with_capacity(64u64)
+    let i: u64 = 0
+    while i < lines.len() {
+        if i > 0u64 {
+            b.push_byte(10u8)
+        }
+        let line: Line = lines[i]
+        b.push_str(format_timestamp(line.time)?)
+        b.push_str(line.text)
+        i += 1u64
+    }
+    let body: str = b.finish()
+    if trailing_newline && body.len() > 0u64 {
+        let out: str = ""
+        out.push(body)
+        out.push_byte(10u8)
+        return out
+    }
+    body
+}
+
+/// Skip Python whitespace starting at byte `from`; returns the new offset.
+priv fn skip_spaces(text: str, from: u64) -> u64 {
+    let at: u64 = from
+    let n: u64 = text.len()
+    while at < n {
+        let d: std.text.Decoded = std.text.decode_char(text, at)
+        let c: u32 = d.c
+        if !pystr.is_space(c) {
+            break
+        }
+        at += d.len
+    }
+    at
+}
+
+/// Parse `.lrc` text into lines, one per timestamp.
+///
+/// A line carrying several tags expands to one `Line` per tag, in file order.
+/// Metadata tags and blank lines are ignored. Whitespace between the last tag and
+/// the text is dropped.
+pub fn parse(text: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let n: u64 = text.len()
+    let pos: u64 = 0u64
+    while true {
+        let line_end: u64 = pos
+        while line_end < n && text.byte(line_end) != 10u8 {
+            line_end += 1u64
+        }
+        let raw: str = text[pos..line_end]
+        let raw_end: u64 = raw.len()
+        while raw_end > 0u64 && raw.byte(raw_end - 1u64) == 13u8 {
+            raw_end -= 1u64
+        }
+        let clean: str = raw[0u64..raw_end]
+        let start: u64 = pystr.lstrip_at(clean)
+        if start < raw_end {
+            let at: u64 = start
+            let times: Vec<f64> = []
+            let parsing: bool = true
+            while parsing {
+                if match_metadata(clean, at) is .Some(meta_end) {
+                    at = meta_end
+                    continue
+                }
+                if match_tag(clean, at) is .Some(tag) {
+                    times.push(tag_seconds(tag))
+                    at = tag.end
+                    continue
+                }
+                break
+            }
+            if times.len() > 0u64 {
+                let text_start: u64 = skip_spaces(clean, at)
+                let line_text: str = clean[text_start..raw_end].clone()
+                for stamp in times {
+                    out.push(Line { time: stamp, text: line_text.clone() })
+                }
+            }
+        }
+        if line_end >= n {
+            break
+        }
+        pos = line_end + 1u64
+    }
+    out
+}
+
+/// Decode `utf-8-sig` with Python's `errors="replace"`. A leading BOM is dropped.
+pub fn read(bytes: [u8]) -> Vec<Line> {
+    let start: u64 = if bytes.len() >= 3u64 && bytes[0] == 0xEFu8 && bytes[1] == 0xBBu8 && bytes[2] == 0xBFu8 {
+        3u64
+    } else {
+        0u64
+    }
+    let text: str = decode_lossy(bytes[start..bytes.len()])
+    parse(text)
+}
+
+/// Read a `.lrc` file. Undecodable bytes are replaced, never fatal.
+pub fn read_file(path: str) -> Vec<Line> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes: Vec<u8> = std.sys.Fs.read(path)?
+    read(bytes)
+}
+
+/// Write `.lrc` bytes exactly as the library stores them: UTF-8, LF, no BOM.
+/// Returns the path written, as Python's `write` returns its target.
+pub fn write(path: str, lines: [Line], trailing_newline: bool) -> str needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let text: str = compose(lines, trailing_newline)?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+    path.clone()
+}
+
+/// UTF-8 decode with U+FFFD replacement, following Python's "maximal subpart"
+/// rule for invalid sequences.
+priv fn decode_lossy(bytes: [u8]) -> str {
+    let b: std.text.Builder = std.text.Builder.with_capacity(bytes.len())
+    let n: u64 = bytes.len()
+    let i: u64 = 0u64
+    while i < n {
+        let first: u8 = bytes[i]
+        let need: u64 = if first < 0x80u8 {
+            0u64
+        } else if first >= 0xC2u8 && first <= 0xDFu8 {
+            2u64
+        } else if first >= 0xE0u8 && first <= 0xEFu8 {
+            3u64
+        } else if first >= 0xF0u8 && first <= 0xF4u8 {
+            4u64
+        } else {
+            0u64
+        }
+        if need == 0u64 {
+            // ASCII or an invalid lead byte.
+            if first < 0x80u8 {
+                b.push_byte(first)
+            } else {
+                b.push_char(std.text.Char(0xFFFDu32))
+            }
+            i += 1u64
+            continue
+        }
+        // Check continuation bytes and the overlong/surrogate/range bounds.
+        let ok: bool = i + need <= n
+        let size: u64 = need
+        if ok {
+            let k: u64 = 1u64
+            while k < need {
+                let cb: u8 = bytes[i + k]
+                if (cb & 0xC0u8) != 0x80u8 {
+                    ok = false
+                    size = k
+                    break
+                }
+                k += 1u64
+            }
+        }
+        if ok {
+            let cp: u32 = scalar_of(bytes, i, need)
+            let valid: bool = if need == 2u64 {
+                cp >= 0x80u32
+            } else if need == 3u64 {
+                cp >= 0x800u32 && !(cp >= 0xD800u32 && cp <= 0xDFFFu32)
+            } else {
+                cp >= 0x10000u32 && cp <= 0x10FFFFu32
+            }
+            if valid {
+                b.push_char(std.text.Char(cp))
+                i += need
+                continue
+            }
+            // Overlong/surrogate/out-of-range: replace the maximal valid prefix.
+            b.push_char(std.text.Char(0xFFFDu32))
+            i += 1u64
+            continue
+        }
+        // Truncated or bad continuation: replace the maximal valid prefix (lead + good continuations).
+        b.push_char(std.text.Char(0xFFFDu32))
+        if size < 1u64 {
+            i += 1u64
+        } else {
+            i += size
+        }
+    }
+    b.finish()
+}
+
+priv fn scalar_of(bytes: [u8], at: u64, need: u64) -> u32 {
+    if need == 2u64 {
+        (bytes[at] & 0x1Fu8).to_u32() * 64u32 + (bytes[at + 1u64] & 0x3Fu8).to_u32()
+    } else if need == 3u64 {
+        (bytes[at] & 0x0Fu8).to_u32() * 4096u32
+            + (bytes[at + 1u64] & 0x3Fu8).to_u32() * 64u32
+            + (bytes[at + 2u64] & 0x3Fu8).to_u32()
+    } else {
+        (bytes[at] & 0x07u8).to_u32() * 262144u32
+            + (bytes[at + 1u64] & 0x3Fu8).to_u32() * 4096u32
+            + (bytes[at + 2u64] & 0x3Fu8).to_u32() * 64u32
+            + (bytes[at + 3u64] & 0x3Fu8).to_u32()
+    }
+}
+
+/// Return human-readable problems, worst first. Empty list means clean.
+pub fn validate(lines: [Line]) -> Vec<str> fails { Error } {
+    let problems: Vec<str> = []
+    let has_prev: bool = false
+    let prev_time: f64 = 0.0
+    let prev_text: str = ""
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let line: Line = lines[i]
+        let index_text: str = ""
+        index_text.push_u64(i + 1u64)
+        let where_: str = "line $index_text ${format_timestamp(line.time)?}"
+        let stripped: str = pystr.strip(line.text)
+        if stripped.len() == 0u64 {
+            problems.push("$where_: empty text")
+        } else if stripped != line.text {
+            problems.push("$where_: leading/trailing whitespace")
+        }
+        if !std.f64.is_finite(line.time) || line.time < 0.0 {
+            let shown: str = pyfloat.repr(line.time)
+            problems.push("$where_: bad time $shown")
+        }
+        if has_prev {
+            if line.time < prev_time {
+                problems.push("$where_: time goes backwards")
+            } else if line.time == prev_time && line.text == prev_text {
+                problems.push("$where_: duplicate of previous line")
+            }
+        }
+        has_prev = true
+        prev_time = line.time
+        prev_text = line.text.clone()
+        i += 1u64
+    }
+    problems
+}

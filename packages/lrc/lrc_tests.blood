@@ -1,0 +1,128 @@
+namespace lrc
+
+// Hand-written tests carried over from the Rust port and the Python original.
+// The recorded cases live in `cases_tests.blood`.
+
+priv fn line(time: f64, text: str) -> Line {
+    Line { time: time, text: text.clone() }
+}
+
+test "timestamp is half up not bankers" {
+    assert format_timestamp(0.125)? == "[00:00.13]"
+    assert format_timestamp(0.625)? == "[00:00.63]"
+    assert format_timestamp(2.625)? == "[00:02.63]"
+    assert format_timestamp(10.125)? == "[00:10.13]"
+}
+
+test "timestamp carries instead of overflowing" {
+    assert format_timestamp(59.999)? == "[01:00.00]"
+    assert format_timestamp(60.005)? == "[01:00.01]"
+    assert format_timestamp(6005.0)? == "[100:05.00]"
+}
+
+test "timestamp keeps python integer width" {
+    assert format_timestamp(1e21)? == "[16666666666666665268:33.92]"
+    assert format_timestamp(9007199254740992.0)? == "[150119987579016:32.00]"
+    assert format_timestamp(2147483648.0)? == "[35791394:08.00]"
+}
+
+test "timestamp clamps negative and rejects non finite" {
+    assert format_timestamp(-0.06)? == "[00:00.00]"
+    let a: Error = try {
+        let _ = format_timestamp(std.f64.NAN)?
+        Error { message: "" }
+    } catch { e => e }
+    assert a.message == "ValueError: timestamp is not finite: nan"
+    let b: Error = try {
+        let _ = format_timestamp(std.f64.NEG_INFINITY)?
+        Error { message: "" }
+    } catch { e => e }
+    assert b.message == "ValueError: timestamp is not finite: -inf"
+    let c: Error = try {
+        let _ = format_timestamp(std.f64.MAX)?
+        Error { message: "" }
+    } catch { e => e }
+    assert c.message == "OverflowError: cannot convert float infinity to integer"
+}
+
+test "parse accepts all four shapes" {
+    assert parse_timestamp("[00:01]") == .Some(1.0)
+    assert parse_timestamp("[00:01.5]") == .Some(1.5)
+    assert parse_timestamp("[00:01.05]") == .Some(1.05)
+    assert parse_timestamp("[00:01:005]") == .Some(1.005)
+    assert parse_timestamp("text") == .None
+    // `[00:60.00]` is not a tag: the seconds field is `[0-5]?\d`.
+    assert parse_timestamp("[00:60.00]") == .None
+}
+
+test "parse reads unicode decimal digits as python does" {
+    assert parse_timestamp("[\u{661}:\u{665}]") == .Some(65.0)
+    assert parse_timestamp("[\u{1d7d9}:\u{1d7dd}]") == .Some(65.0)
+    assert parse_timestamp("[\u{661}\u{662}\u{663}:\u{665}\u{669}]") == .None
+}
+
+test "parse splits multiple tags onto one text" {
+    let lines: Vec<Line> = parse("[00:01.00][00:05.00]hello\n[00:09.00]bye")
+    assert lines.len() == 3u64
+    assert lines[0].time == 1.0 && lines[0].text == "hello"
+    assert lines[1].time == 5.0 && lines[1].text == "hello"
+    assert lines[2].time == 9.0 && lines[2].text == "bye"
+}
+
+test "compose writes no trailing newline by default" {
+    let lines: Vec<Line> = [line(1.0, "a"), line(2.0, "b")]
+    let text: str = compose(lines, false)?
+    assert text == "[00:01.00]a\n[00:02.00]b"
+    assert !text.ends_with("\n")
+    assert compose(lines, true)?.ends_with("\n")
+    let empty: Vec<Line> = []
+    assert compose(empty, true)? == ""
+}
+
+test "metadata and free text are dropped" {
+    let lines: Vec<Line> = parse("[ti:title]\njust text\n[00:01.00]kept")
+    assert lines.len() == 1u64
+    assert lines[0].time == 1.0 && lines[0].text == "kept"
+    let lines2: Vec<Line> = parse("[ar:a:b]x\n[00:01.00]y")
+    assert lines2.len() == 1u64
+    assert lines2[0].time == 1.0 && lines2[0].text == "y"
+}
+
+test "validate flags the problems that matter" {
+    let clean: Vec<Line> = [line(1.0, "待って"), line(1.0, "matte")]
+    assert validate(clean)?.len() == 0u64
+    let bad: Vec<Line> = [line(2.0, "a"), line(1.0, "b"), line(1.0, "  ")]
+    let problems: Vec<str> = validate(bad)?
+    let joined: str = ""
+    joined.push(std.text.join(problems, "|"))
+    assert joined.contains("time goes backwards")
+    assert joined.contains("empty text")
+    let dupes: Vec<Line> = [line(1.0, "a"), line(1.0, "a")]
+    let found: Vec<str> = validate(dupes)?
+    assert found.len() == 1u64
+    assert found[0] == "line 2 [00:01.00]: duplicate of previous line"
+}
+
+test "validate prints bad times as python repr" {
+    let a: Vec<Line> = [line(-1.0, "a")]
+    let pa: Vec<str> = validate(a)?
+    assert pa[0] == "line 1 [00:00.00]: bad time -1.0"
+    let b: Vec<Line> = [line(-2.5, "a")]
+    let pb: Vec<str> = validate(b)?
+    assert pb[0] == "line 1 [00:00.00]: bad time -2.5"
+}
+
+test "read drops a bom and replaces bad bytes" {
+    let with_bom: [u8; 26] = [
+        0xEF, 0xBB, 0xBF, 0x5B, 0x30, 0x30, 0x3A, 0x30, 0x31, 0x2E, 0x30, 0x30, 0x5D, 0x61, 0x0D,
+        0x0A, 0x5B, 0x30, 0x30, 0x3A, 0x30, 0x32, 0x2E, 0x30, 0x30, 0x5D,
+    ]
+    let lines: Vec<Line> = read(with_bom)
+    assert lines.len() == 2u64
+    assert lines[0].time == 1.0 && lines[0].text == "a"
+    assert lines[1].time == 2.0 && lines[1].text == ""
+    let bad: [u8; 11] = [0x5B, 0x30, 0x30, 0x3A, 0x30, 0x31, 0x2E, 0x30, 0x30, 0x5D, 0xFF]
+    let lines2: Vec<Line> = read(bad)
+    assert lines2.len() == 1u64
+    assert lines2[0].text == "\u{fffd}"
+}

@@ -1,0 +1,9 @@
+/// `pyfloat`: Python's `repr(float)` — the shortest round-trip digits that read
+/// back exactly, laid out Python's way (`1e+16`, `1e-05`, `-0.0`, `nan`, `inf`),
+/// plus exact fixed formatting helpers built on std.
+Package {
+    name: "pyfloat"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

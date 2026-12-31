@@ -1,0 +1,118 @@
+namespace pystr
+
+/// Python's `str.isspace()` for one scalar.
+pub fn is_space(c: u32) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = SPACE_RANGES.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let (a, b) = SPACE_RANGES[mid]
+        if c < a {
+            hi = mid
+        } else if c > b {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// The value of a Unicode decimal digit (`Nd`), as Python's `int()` reads one.
+pub fn decimal_value(c: u32) -> Option<u32> {
+    let lo: u64 = 0
+    let hi: u64 = DECIMAL_BLOCKS.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let start: u32 = DECIMAL_BLOCKS[mid]
+        if c < start {
+            hi = mid
+        } else if c >= start + 10u32 {
+            lo = mid + 1
+        } else {
+            return .Some(c - start)
+        }
+    }
+    .None
+}
+
+/// Byte offset of the first scalar that is not Python whitespace.
+pub fn lstrip_at(s: str) -> u64 {
+    let at: u64 = 0
+    let n: u64 = s.len()
+    while at < n {
+        let d: std.text.Decoded = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        if !is_space(c) {
+            break
+        }
+        at += d.len
+    }
+    at
+}
+
+/// Byte offset just past the last scalar that is not Python whitespace.
+pub fn rstrip_end(s: str) -> u64 {
+    let at: u64 = 0
+    let n: u64 = s.len()
+    let end: u64 = 0
+    while at < n {
+        let d: std.text.Decoded = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        at += d.len
+        if !is_space(c) {
+            end = at
+        }
+    }
+    end
+}
+
+/// Python's `s.strip()`: both ends stripped of Python whitespace.
+pub fn strip(s: str) -> str {
+    let start: u64 = lstrip_at(s)
+    let end: u64 = rstrip_end(s)
+    if start >= end {
+        return ""
+    }
+    s[start..end].clone()
+}
+
+/// Python's `s.lstrip()`.
+pub fn lstrip(s: str) -> str {
+    let start: u64 = lstrip_at(s)
+    s[start..s.len()].clone()
+}
+
+/// Python's `s.rstrip()`.
+pub fn rstrip(s: str) -> str {
+    let end: u64 = rstrip_end(s)
+    s[0u64..end].clone()
+}
+
+/// Python's `re.sub(r"\s+", " ", s).strip()`: collapse every run of whitespace to
+/// one ASCII space and trim both ends.
+pub fn collapse_spaces(s: str) -> str {
+    let start: u64 = lstrip_at(s)
+    let end: u64 = rstrip_end(s)
+    if start >= end {
+        return ""
+    }
+    let b: std.text.Builder = std.text.Builder.with_capacity(end - start)
+    let at: u64 = start
+    let pending_space: bool = false
+    while at < end {
+        let d: std.text.Decoded = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        at += d.len
+        if is_space(c) {
+            pending_space = true
+        } else {
+            if pending_space && b.len() > 0u64 {
+                b.push_byte(32u8)
+            }
+            pending_space = false
+            b.push_char(d.c)
+        }
+    }
+    b.finish()
+}

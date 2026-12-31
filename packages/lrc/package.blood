@@ -1,0 +1,15 @@
+/// `lrc`: the `.lrc` contract — compose and parse, exactly as the library writes it.
+///
+/// UTF-8, no BOM, LF only, `[mm:ss.xx]` centiseconds zero padded, no metadata tags
+/// written, no trailing newline. Port of `reference/python/src/stt2lrc/lrc.py`.
+Package {
+    name: "lrc"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    test_caps: [.Fs, .Env, .Clock, .Random, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "pystr" }
+        Dep { name: "pyfloat" }
+    ]
+}

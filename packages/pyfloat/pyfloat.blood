@@ -1,0 +1,61 @@
+namespace pyfloat
+
+/// Python's `repr(x)` for a finite, infinite or NaN float.
+///
+/// std's `push_f64_shortest` picks the same digits and the same plain/scientific
+/// split Python does (`-4 <= exp < 16` is plain); Python only spells the exponent
+/// with an explicit sign and at least two digits, and writes `nan` in lowercase.
+pub fn repr(x: f64) -> str {
+    if std.f64.is_nan(x) {
+        return "nan"
+    }
+    if std.f64.is_infinite(x) {
+        if x > 0.0 {
+            return "inf"
+        }
+        return "-inf"
+    }
+    let raw: str = ""
+    raw.push_f64_shortest(x)
+    let n: u64 = raw.len()
+    let at: u64 = n
+    let i: u64 = 0
+    while i < n {
+        if raw.byte(i) == 101u8 {
+            at = i
+            break
+        }
+        i += 1
+    }
+    if at == n {
+        return raw
+    }
+    let mantissa: str = raw[0..at]
+    let exp: str = raw[at + 1u64..n]
+    let sign: u8 = 43u8
+    let digits: str = exp
+    if exp.len() > 0u64 && exp.byte(0u64) == 45u8 {
+        sign = 45u8
+        digits = exp[1u64..exp.len()]
+    } else if exp.len() > 0u64 && exp.byte(0u64) == 43u8 {
+        digits = exp[1u64..exp.len()]
+    }
+    let b: std.text.Builder = std.text.Builder.with_capacity(n + 4u64)
+    b.push_str(mantissa)
+    b.push_byte(101u8)
+    b.push_byte(sign)
+    if digits.len() < 2u64 {
+        b.push_byte(48u8)
+    }
+    b.push_str(digits)
+    b.finish()
+}
+
+/// `math.floor(x)` as exact decimal integer digits, for a finite `x`.
+///
+/// `std.f64.floor` gives the integral double; `fmt_f64_fixed(_, 0)` then prints
+/// the exact integer value of that double (no shortest-round-trip truncation, so
+/// `1e23` becomes `99999999999999991611392` as in Python's `math.floor`).
+pub fn floor_digits(x: f64) -> str {
+    std.text.fmt_f64_fixed(std.f64.floor(x), 0u64)
+}

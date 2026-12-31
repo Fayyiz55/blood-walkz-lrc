@@ -1,0 +1,9 @@
+/// `pystr`: Python's `str` semantics the pipeline relies on — `isspace()`'s exact
+/// white-space set, `strip`/`lstrip`/`rstrip`, `re.sub(r"\s+", " ").strip()`, and
+/// `\d` / `int()` over Unicode decimal digits.
+Package {
+    name: "pystr"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

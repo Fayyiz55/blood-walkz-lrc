@@ -1,0 +1,26 @@
+namespace pystr
+
+test "whitespace is python's set" {
+    // \x1c is whitespace to Python and not to Rust's char::is_whitespace.
+    assert is_space(0x1Cu32)
+    assert is_space(0x3000u32)
+    assert !is_space(32u32 + 1000u32)
+    assert lstrip("\u{3000}\u{1c}x") == "x"
+    assert strip("  a  ") == "a"
+    assert strip(" \t\n ") == ""
+    assert rstrip("a \u{a0}") == "a"
+}
+
+test "collapse_spaces matches re.sub" {
+    assert collapse_spaces("  a   b\tc  ") == "a b c"
+    assert collapse_spaces("\u{3000}hello\u{3000}world ") == "hello world"
+    assert collapse_spaces("   ") == ""
+    assert collapse_spaces("") == ""
+}
+
+test "decimal digits are unicode Nd" {
+    assert decimal_value(53u32) == .Some(5u32)
+    assert decimal_value(0x661u32) == .Some(1u32)
+    assert decimal_value(0x1D7D9u32) == .Some(1u32)
+    assert decimal_value(97u32) == .None
+}
