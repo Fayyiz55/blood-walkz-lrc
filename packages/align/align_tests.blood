@@ -1,0 +1,129 @@
+namespace align
+
+// Hand-written tests carried over from the Rust port.
+
+priv layer NoSound: Sound {
+    fn romaji(text: str) -> str {
+        text.clone()
+    }
+}
+
+priv fn w(text: str, start: f64, end: f64) -> Word {
+    Word { text: text.clone(), start: start, end: end }
+}
+
+priv fn run(words: [Word], lines: [str]) -> Alignment needs { Sound } fails { Error } {
+    align(words, lines, 0.08, 0.0, 0.35, 0.4)?
+}
+
+test "an empty sheet is answered before the audio is read" {
+    provide { NoSound } {
+        let words: Vec<Word> = []
+        let lines: Vec<str> = []
+        let result: Alignment = run(words, lines)?
+        assert result.lines.len() == 0u64
+        assert result.coverage == 0.0
+    }
+}
+
+test "audio without timed words is its own error" {
+    provide { NoSound } {
+        let words: Vec<Word> = []
+        let lines: Vec<str> = ["anything"]
+        let err: Error = try {
+            let _ = run(words, lines)?
+            Error { message: "" }
+        } catch { e => e }
+        assert err.message == "NoMatchError: the audio produced no timed words"
+    }
+}
+
+test "an exact line is anchored and pulled back by lead in" {
+    provide { NoSound } {
+        let words: Vec<Word> = [w("hello", 1.0, 1.4), w("world", 1.5, 1.9)]
+        let lines: Vec<str> = ["hello world"]
+        let result: Alignment = run(words, lines)?
+        assert result.anchored == 1u64
+        assert result.lines[0].start == 1.0 - 0.08
+        assert result.lines[0].confidence == 1.0
+    }
+}
+
+test "a line the audio never says cannot be placed" {
+    provide { NoSound } {
+        let words: Vec<Word> = [w("hello", 1.0, 1.4)]
+        let lines: Vec<str> = ["utterly unrelated lyrics"]
+        let err: Error = try {
+            let _ = run(words, lines)?
+            Error { message: "" }
+        } catch { e => e }
+        assert err.message.starts_with("NoMatchError: none of the uploaded lines")
+    }
+}
+
+test "a partly wrong sheet is rejected on coverage" {
+    provide { NoSound } {
+        let words: Vec<Word> = [w("hello", 1.0, 1.4), w("world", 1.5, 1.9)]
+        let lines: Vec<str> = ["hello world", "qqqqqqqqqqqq", "wwwwwwwwwwww"]
+        let err: Error = try {
+            let _ = run(words, lines)?
+            Error { message: "" }
+        } catch { e => e }
+        assert err.message.contains("of the uploaded lyrics were found")
+    }
+}
+
+test "all three lines match and lead in is subtracted" {
+    provide { NoSound } {
+        let words: Vec<Word> = [w("first", 1.0, 1.4), w("second", 5.0, 5.4), w("fourth", 9.0, 9.4)]
+        let lines: Vec<str> = ["first", "second", "fourth"]
+        let result: Alignment = run(words, lines)?
+        assert result.anchored == 3u64
+        assert result.lines[0].start == 0.92
+        assert result.lines[1].start == 4.92
+        assert result.lines[2].start == 8.92
+    }
+}
+
+test "two lines anchored on the same moment are pushed apart" {
+    provide { NoSound } {
+        let words: Vec<Word> = [w("ab", 1.0, 1.4), w("cd", 1.0, 1.4)]
+        let lines: Vec<str> = ["ab", "cd"]
+        let result: Alignment = align(words, lines, 0.08, 0.0, 0.0, 0.0)?
+        assert result.anchored == 2u64
+        assert result.lines[0].start == 0.92
+        let diff: f64 = result.lines[1].start - (0.92 + MIN_LINE_GAP)
+        assert (if diff < 0.0 { -diff } else { diff }) < 1e-12
+        assert result.lines[1].end == 1.4 + MIN_LINE_GAP
+    }
+}
+
+test "a misheard opening anchors the line where it was sung" {
+    provide { NoSound } {
+        let words: Vec<Word> = [w("x", 1.0, 1.3), w("y", 1.35, 1.7), w("そ", 1.8, 2.2)]
+        let lines: Vec<str> = ["あいそ"]
+        let result: Alignment = align(words, lines, 0.0, 0.0, 0.0, 0.0)?
+        assert result.anchored == 1u64
+        assert result.lines[0].start == 1.0
+        assert result.lines[0].end == 2.2
+    }
+}
+
+test "the opening is only followed across continuous singing" {
+    provide { NoSound } {
+        let words: Vec<Word> = [w("x", 1.0, 1.3), w("y", 1.35, 1.7), w("そ", 6.0, 6.4)]
+        let lines: Vec<str> = ["あいそ"]
+        let result: Alignment = align(words, lines, 0.0, 0.0, 0.0, 0.0)?
+        assert result.lines[0].start == 6.0
+    }
+}
+
+test "round half even matches python round" {
+    assert round_half_even(0.1235, 3u64) == 0.123
+    assert round_half_even(0.1245, 3u64) == 0.124
+    assert round_half_even(0.125, 2u64) == 0.12
+    assert round_half_even(0.625, 2u64) == 0.62
+    assert round_half_even(0.5, 0u64) == 0.0
+    assert round_half_even(1.5, 0u64) == 2.0
+    assert round_half_even(2.675, 2u64) == 2.67
+}

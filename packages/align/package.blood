@@ -1,0 +1,18 @@
+/// `align`: locating a known lyric file inside a song.
+///
+/// Both sides go through `script.fold(script.sound(text))` — Japanese read through
+/// romaji, Latin left alone — and a monotonic character alignment maps the lyric
+/// characters onto acoustic word times. Port of `reference/python/src/stt2lrc/align.py`.
+///
+/// The romaji step (`to_romaji`, kept in the Python sidecar by ADR-019) is injected
+/// through the `Sound` service: the app provides a layer that asks the sidecar, and
+/// tests provide a fixed one.
+Package {
+    name: "align"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "script" }
+    ]
+}
