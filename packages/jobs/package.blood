@@ -1,0 +1,14 @@
+/// `jobs`: the job model and the single-worker engine. Port of
+/// `reference/python/src/stt2lrc/jobs.py`.
+Package {
+    name: "jobs"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    test_caps: [.Fs, .Env, .Clock, .Random, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "lrc" }
+        Dep { name: "pystr" }
+        Dep { name: "pyfloat" }
+    ]
+}

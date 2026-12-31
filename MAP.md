@@ -33,11 +33,12 @@ State: `open` | `in progress` | `done` (gate passes on Windows and WSL).
 | `align` | `packages/align` | adapters `align_fields` 177 + `align` NoMatchError 144 | 321/321 | done |
 | `audio` | `packages/audio` | adapters 13 (probe 4 exact; decode/preview semantic, see B-006) | 13/13 | done |
 | `sidecar-client` | — | sidecar pytest | — | open |
-| `jobs` | — | app-cases 537 | — | open |
+| `jobs` (model: modes, stages, wire helpers, clean_rows, digest) | `packages/jobs/job.blood` | unit tests | 7 tests | done (model only; Engine open) |
+| `jobs` Engine | — | app-cases 537 | — | open |
 | `app` (CLI/HTTP) | — | 253 CLI + 295 HTTP | — | open |
 | deploy/CI | — | Containerfile/CI | — | open |
 
-`blood test` at the repo root: 123 tests, 0 failed (Windows; WSL same suite).
+`blood test` at the repo root: 130 tests, 0 failed (Windows; WSL same suite).
 
 ## Decisions (Blood ADRs)
 

@@ -1,0 +1,82 @@
+namespace jobs
+
+test "stage values and progress" {
+    assert stage_value(.Queued) == "queued"
+    assert stage_value(.Decoding) == "decoding"
+    assert stage_value(.Done) == "done"
+    assert stage_progress(.Queued) == 0u64
+    assert stage_progress(.Decoding) == 6u64
+    assert stage_progress(.Separating) == 14u64
+    assert stage_progress(.Detecting) == 52u64
+    assert stage_progress(.Transcribing) == 58u64
+    assert stage_progress(.Aligning) == 82u64
+    assert stage_progress(.Building) == 92u64
+    assert stage_progress(.Done) == 100u64
+    assert stage_progress(.Failed) == 0u64
+    assert mode_value(.Transcribe) == "transcribe"
+    assert mode_value(.Align) == "align"
+    assert mode_value(.Romaji) == "romaji"
+}
+
+test "locked and plays_audio" {
+    assert locked(.Building) && locked(.Done)
+    assert !locked(.Queued) && !locked(.Failed) && !locked(.Aligning)
+    assert plays_audio(.Transcribe) && plays_audio(.Align)
+    assert !plays_audio(.Romaji)
+}
+
+test "locked message wording" {
+    assert locked_message(.Building) == "the sheet is still being built; try again when the job is done"
+    assert locked_message(.Failed) == "this job failed, so there are no rows to edit"
+    assert locked_message(.Aligning) == "this job is still aligning; try again when it is done"
+}
+
+test "path helpers match pathlib" {
+    assert file_name("/a/b/song.m4a") == "song.m4a"
+    assert file_stem("/a/b/song.m4a") == "song"
+    assert file_stem("1-01 Cat and Lily.lrc") == "1-01 Cat and Lily"
+    assert file_stem("a.b.c") == "a.b"
+    assert file_stem(".hidden") == ".hidden"
+    assert suffix_lower("Song.MP3") == ".mp3"
+    assert suffix_lower("/a/b/song") == ""
+}
+
+test "export name and display title" {
+    let none: Option<str> = .None
+    assert export_name("My Song", none, none) == "My Song.lrc"
+    assert export_name("  My Song  ", none, none) == "My Song.lrc"
+    assert export_name("", .Some("/x/song.m4a"), none) == "song.lrc"
+    assert export_name("", none, .Some("/x/1-01 Cat.lrc")) == "1-01 Cat.lrc"
+    assert export_name("", none, none) == "lyrics.lrc"
+    assert display_title("", .Some("/x/song.m4a"), none) == "song.m4a"
+    assert display_title("", none, .Some("/x/a.lrc")) == "a.lrc"
+    assert display_title("", none, none) == "lyrics"
+    assert display_title("T", .Some("/x/song.m4a"), none) == "T"
+}
+
+test "clean rows filters sorts and carries loose flags" {
+    let rows: Vec<RowInput> = [
+        RowInput { start: 2.0, text: "second", loose: true },
+        RowInput { start: 1.0, text: "  first  ", loose: false },
+        RowInput { start: -5.0, text: "line\nbreak", loose: false },
+        RowInput { start: 3.0, text: "   ", loose: true },
+        RowInput { start: 1.0, text: "tie", loose: true },
+    ]
+    let (lines, loose) = clean_rows(rows)
+    assert lines.len() == 4u64
+    // negative start clamps to 0, newline becomes a space, whitespace trimmed
+    assert lines[0].time == 0.0 && lines[0].text == "line break"
+    // stable: "first" (index 1) stays before "tie" (index 4) at the same time
+    assert lines[1].time == 1.0 && lines[1].text == "first"
+    assert lines[2].time == 1.0 && lines[2].text == "tie"
+    assert lines[3].time == 2.0 && lines[3].text == "second"
+    assert !loose[0] && !loose[1] && loose[2] && loose[3]
+}
+
+test "digest is sha256 of first MB plus size" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("work/test-jobs")?
+        std.sys.Fs.write("work/test-jobs/a.txt", std.bytes.of_str("abc"))?
+        assert digest("work/test-jobs/a.txt")? == "851ca7a5e2d4bce908ced2c566ce1ef6f1cc1921fcb4c270353cbc81f2e3b59c"
+    }
+}

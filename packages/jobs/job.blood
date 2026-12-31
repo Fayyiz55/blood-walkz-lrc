@@ -1,0 +1,255 @@
+namespace jobs
+
+// The job model: modes, stages, progress, the wire fields and the row rules.
+// Port of the pure part of `reference/python/src/stt2lrc/jobs.py`.
+
+pub enum Mode {
+    Transcribe
+    Align
+    Romaji
+}
+
+pub fn mode_value(m: Mode) -> str {
+    match m {
+        .Transcribe => "transcribe",
+        .Align => "align",
+        .Romaji => "romaji",
+    }
+}
+
+pub enum Stage {
+    Queued
+    Decoding
+    Separating
+    Detecting
+    Transcribing
+    Aligning
+    Building
+    Done
+    Failed
+}
+
+pub fn stage_value(s: Stage) -> str {
+    match s {
+        .Queued => "queued",
+        .Decoding => "decoding",
+        .Separating => "separating",
+        .Detecting => "detecting",
+        .Transcribing => "transcribing",
+        .Aligning => "aligning",
+        .Building => "building",
+        .Done => "done",
+        .Failed => "failed",
+    }
+}
+
+/// `_STAGE_PROGRESS`: the fixed integer percent for each stage; Failed maps to 0.
+pub fn stage_progress(s: Stage) -> u64 {
+    match s {
+        .Queued => 0u64,
+        .Decoding => 6u64,
+        .Separating => 14u64,
+        .Detecting => 52u64,
+        .Transcribing => 58u64,
+        .Aligning => 82u64,
+        .Building => 92u64,
+        .Done => 100u64,
+        .Failed => 0u64,
+    }
+}
+
+/// What an edit to a job that is not `done` is told, word for word.
+pub fn locked_message(stage: Stage) -> str {
+    match stage {
+        .Building => "the sheet is still being built; try again when the job is done",
+        .Failed => "this job failed, so there are no rows to edit",
+        _ => "this job is still ${stage_value(stage)}; try again when it is done",
+    }
+}
+
+/// `Path(p).name`: the last path component.
+pub fn file_name(p: str) -> str {
+    let cut: u64 = 0u64
+    let i: u64 = 0u64
+    while i < p.len() {
+        if p.byte(i) == 47u8 {
+            cut = i + 1u64
+        }
+        i += 1u64
+    }
+    p[cut..p.len()].clone()
+}
+
+/// `Path(p).stem`: the name without its final suffix (a leading dot is not a suffix).
+pub fn file_stem(p: str) -> str {
+    let name: str = file_name(p)
+    let dot: u64 = name.len()
+    let i: u64 = 1u64
+    while i < name.len() {
+        if name.byte(i) == 46u8 {
+            dot = i
+        }
+        i += 1u64
+    }
+    name[0u64..dot].clone()
+}
+
+/// `Path(p).suffix.lower()` including the dot, or "".
+pub fn suffix_lower(p: str) -> str {
+    let name: str = file_name(p)
+    let dot: u64 = name.len()
+    let i: u64 = 1u64
+    while i < name.len() {
+        if name.byte(i) == 46u8 {
+            dot = i
+        }
+        i += 1u64
+    }
+    if dot >= name.len() {
+        return ""
+    }
+    let s: str = name[dot..name.len()].clone()
+    let b: std.text.Builder = std.text.Builder.with_capacity(s.len())
+    for c: u32 in s.chars() {
+        if c >= 65u32 && c <= 90u32 {
+            b.push_char(std.text.Char(c + 32u32))
+        } else {
+            b.push_char(std.text.Char(c))
+        }
+    }
+    b.finish()
+}
+
+/// The resolved display title: `title or (source or lyrics_path or "lyrics").name`.
+pub fn display_title(
+    title: str,
+    source: Option<str>,
+    lyrics_path: Option<str>,
+) -> str {
+    if title.len() > 0u64 {
+        return title.clone()
+    }
+    if source is .Some(s) {
+        return file_name(s)
+    }
+    if lyrics_path is .Some(l) {
+        return file_name(l)
+    }
+    "lyrics".clone()
+}
+
+/// `export_name`: the `.lrc` filename offered for download.
+pub fn export_name(
+    title: str,
+    source: Option<str>,
+    lyrics_path: Option<str>,
+) -> str {
+    let stem: str = "lyrics"
+    if title.len() > 0u64 {
+        stem = pystr.strip(title)
+    } else if source is .Some(s) {
+        stem = file_stem(s)
+    } else if lyrics_path is .Some(l) {
+        stem = file_stem(l)
+    }
+    let out: str = ""
+    out.push(stem)
+    out.push(".lrc")
+    out
+}
+
+/// `Job.locked`: true at building and done.
+pub fn locked(stage: Stage) -> bool {
+    match stage {
+        .Building => true,
+        .Done => true,
+        _ => false,
+    }
+}
+
+/// `Job.plays_audio`: false only for romaji mode.
+pub fn plays_audio(mode: Mode) -> bool {
+    match mode {
+        .Romaji => false,
+        _ => true,
+    }
+}
+
+/// One row as the editor sends it back.
+pub struct RowInput {
+    pub start: f64
+    pub text: str
+    pub loose: bool
+}
+
+/// What `Engine.set_rows` keeps: rows with text survive, newline becomes space,
+/// negative times clamp to 0, then a stable sort by time. Returns the kept
+/// rows together with the loose flags carried to their sorted positions.
+pub fn clean_rows(rows: [RowInput]) -> (Vec<lrc.Line>, Vec<bool>) {
+    let kept: Vec<lrc.Line> = []
+    let kept_loose: Vec<bool> = []
+    let kept_source: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < rows.len() {
+        let row_start: f64 = rows[i].start
+        let row_text: str = rows[i].text.clone()
+        let row_loose: bool = rows[i].loose
+        let stripped: str = pystr.strip(row_text)
+        if stripped.len() > 0u64 {
+            let time: f64 = if row_start > 0.0 { row_start } else { 0.0 }
+            let text: str = stripped.replace("\n", " ")
+            kept.push(lrc.Line { time: time, text: text })
+            kept_loose.push(row_loose)
+            kept_source.push(i)
+        }
+        i += 1u64
+    }
+    // Stable insertion sort by time; ties keep their original order (Python's sort is stable).
+    let order: Vec<u64> = []
+    let k: u64 = 0u64
+    while k < kept.len() {
+        order.push(k)
+        k += 1u64
+    }
+    let a: u64 = 1u64
+    while a < order.len() {
+        let cur: u64 = order[a]
+        let cur_time: f64 = kept[cur].time
+        let b: i64 = a.to_i64() - 1i64
+        let pos: u64 = a
+        while b >= 0i64 {
+            let prev_idx: u64 = order[b.to_u64()]
+            let prev_time: f64 = kept[prev_idx].time
+            if prev_time > cur_time {
+                order[b.to_u64() + 1u64] = prev_idx
+                pos = b.to_u64()
+                b -= 1i64
+            } else {
+                break
+            }
+        }
+        order[pos] = cur
+        a += 1u64
+    }
+    let out_rows: Vec<lrc.Line> = []
+    let out_loose: Vec<bool> = []
+    for idx in order {
+        let row_time: f64 = kept[idx].time
+        let row_text: str = kept[idx].text.clone()
+        out_rows.push(lrc.Line { time: row_time, text: row_text })
+        out_loose.push(kept_loose[idx])
+    }
+    (out_rows, out_loose)
+}
+
+/// `_digest`: `sha256(first 1 MB of the upload || its size in decimal bytes)`.
+pub fn digest(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data: Vec<u8> = std.sys.Fs.read(path)?
+    let head_end: u64 = if data.len() < 1_000_000u64 { data.len() } else { 1_000_000u64 }
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    h.update(data[0u64..head_end])
+    let size_text: str = ""
+    size_text.push_u64(data.len())
+    h.update(std.bytes.of_str(size_text))
+    std.enc.hex_32(h.finish())
+}
