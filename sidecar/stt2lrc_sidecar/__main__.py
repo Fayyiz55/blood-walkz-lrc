@@ -130,18 +130,42 @@ class Server:
         self.last_activity = time.monotonic()
 
     def run(self) -> None:
-        # The reads go through `os.read` on fd 0 rather than `sys.stdin`, and that
-        # is not a style choice. `select` reports readiness for the *pipe*, while
-        # `sys.stdin.readline()` may pull more than one line into Python's own
-        # buffer. A second request that arrived in the same pipe chunk then sits in
-        # that buffer with nothing left in the kernel, so `select` blocks and the
-        # request is ignored until some later write wakes it. Reading the raw
-        # descriptor and framing lines here keeps the buffer and `select` in
-        # agreement.
-        buffer = b""
+        # A reader thread feeds a queue, and the main loop waits on the queue with
+        # a HEARTBEAT_SECONDS timeout. The earlier loop used `select` on fd 0:
+        # that works on POSIX pipes and fails on Windows (WinError 10093), so the
+        # Windows sidecar could never start its request loop. The reader reads raw
+        # fd 0 (not `sys.stdin.readline()`, whose own buffer would hide a second
+        # line in the same pipe chunk) and frames UTF-8 lines itself.
+        import queue as _queue
+
+        lines: _queue.Queue = _queue.Queue()
+
+        def reader() -> None:
+            buffer = b""
+            while True:
+                try:
+                    chunk = os.read(0, 1 << 16)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    # EOF: the app closed the pipe, so it is going away.
+                    lines.put(None)
+                    return
+                buffer += chunk
+                while b"\n" in buffer:
+                    raw_line, buffer = buffer.split(b"\n", 1)
+                    try:
+                        line = raw_line.decode("utf-8").strip()
+                    except UnicodeDecodeError:
+                        line = ""
+                    if line:
+                        lines.put(line)
+
+        threading.Thread(target=reader, daemon=True).start()
         while True:
-            ready, _, _ = select.select([sys.stdin], [], [], HEARTBEAT_SECONDS)
-            if not ready:
+            try:
+                item = lines.get(timeout=HEARTBEAT_SECONDS)
+            except _queue.Empty:
                 self._heartbeat()
                 # Only idle when nothing is running. `last_activity` is stamped
                 # when a request arrives, so a single inference longer than
@@ -154,28 +178,15 @@ class Server:
                     # otherwise delay or refuse interpreter shutdown.
                     os._exit(0)
                 continue
-
-            chunk = os.read(0, 1 << 16)
-            if not chunk:
-                # EOF: Rust closed the pipe, so it is going away. Exit quietly.
+            if item is None:
                 return
-            buffer += chunk
-
-            # Every complete line is one request; a partial tail stays buffered
-            # for the next read. Rust writes whole lines, so a line is whole UTF-8
-            # and can be decoded on its own.
-            while b"\n" in buffer:
-                raw_line, buffer = buffer.split(b"\n", 1)
-                line = raw_line.decode("utf-8").strip()
-                if not line:
-                    continue
-                self.last_activity = time.monotonic()
-                if self.busy:
-                    self._refuse_busy(line)
-                    continue
-                self.busy = True
-                worker = threading.Thread(target=self._serve, args=(line,), daemon=True)
-                worker.start()
+            self.last_activity = time.monotonic()
+            if self.busy:
+                self._refuse_busy(item)
+                continue
+            self.busy = True
+            worker = threading.Thread(target=self._serve, args=(item,), daemon=True)
+            worker.start()
 
     def _serve(self, line: str) -> None:
         # No lock around the work, and that is the point: `separate` and

@@ -83,10 +83,23 @@ remaining 146 need the job engine and the Python sidecar (romaji).
   the source fixtures and pass-through previews, and asserts WAV format
   (`pcm_s16le`, 44100 Hz, 2 ch), RIFF magic and a probed MP3 for transcodes.
 
-## WSL helper venv
+## Sidecar environments
 
-`~/.venv-fugashi` (python3.14 + fugashi + unidic-lite) exists in WSL to record
-romaji-dependent data; it is not part of the project build.
+- **WSL** (`~/blood-walkz-lrc/sidecar/.venv`, Python 3.14): `fugashi==1.5.2` +
+  `unidic-lite==1.0.8`. The daemon starts and answers `ping` / `romaji` /
+  `needs_romaji` (torch and the GPU libraries import lazily). Full CPU pins
+  (`torch==2.6.0` from the CPU index, demucs, faster-whisper, av, numpy) are not
+  installed yet.
+- **Windows** (`sidecar\.venv`, Python 3.12 installed via winget): the same two
+  text-op packages; daemon starts and answers `romaji`.
+- **B-008 sidecar loop portability**: `stt2lrc_sidecar/__main__.py` used
+  `select.select([sys.stdin], ...)`, which fails on Windows pipes (WinError
+  10093). The request loop now uses a reader thread + `queue.Queue` with a
+  `HEARTBEAT_SECONDS` timeout, which behaves the same on POSIX and Windows
+  (heartbeats, busy refusal, idle exit, EOF all kept).
+- **B-009 sidecar Python for the Blood client**: `STT2LRC_SIDECAR_PYTHON`
+  overrides; else `sidecar/.venv/bin/python` (POSIX) or
+  `sidecar\.venv\Scripts\python.exe` (Windows).
 
 ## Next
 
