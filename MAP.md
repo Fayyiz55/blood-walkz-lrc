@@ -40,8 +40,10 @@ State: `open` | `in progress` | `done` (gate passes on Windows and WSL).
 | deploy/CI | — | Containerfile/CI | — | open |
 
 `blood test` at the repo root: 130 tests, 0 failed (Windows; WSL same suite).
-`python tools/cli_replay.py build/stt2lrc.exe` replays the 253 CLI recordings; the
-remaining 146 need the job engine and the Python sidecar (romaji).
+`python tools/cli_replay.py build/stt2lrc.exe` replays the 253 CLI recordings
+(107/253 pass; the remaining 146 need the job engine).
+`python tools/sidecar_smoke.py` checks the sidecar daemon handshake + text ops
+(`ping`, `romaji`, `needs_romaji`, `similarity`); 4/4 on Windows and WSL.
 
 ## Decisions (Blood ADRs)
 
